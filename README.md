@@ -1,163 +1,156 @@
-# 语忆 · Yuyi
+# 语忆 (Yuyi)
 
-<p align="center">
-  <strong>把你手腕上现成的安卓 / Wear OS 手表，变成全天候、隐私优先的开源 AI 语音记忆助手</strong><br/>
-  零额外吊坠硬件 · 零自建服务器 · 无需 Google Play 服务 · 手机端 100% 离线转写与声纹识别
-</p>
+[简体中文](./README.md) | [English](./README_EN.md) | [同步协议](./PROTOCOL.md) | [第三方组件许可](./THIRD_PARTY_NOTICES.md)
 
-<p align="center">
-  <b>简体中文</b> | <a href="./README_EN.md">English</a> | <a href="./PROTOCOL.md">通信协议</a> | <a href="./THIRD_PARTY_NOTICES.md">开源许可与致谢</a>
-</p>
+一套独立的 **Wear OS / 安卓手表 + 安卓手机** 语音记录与整理工具。
 
-<p align="center">
-  <img src="./docs/images/hero-banner.png" alt="语忆 Yuyi 双端全景展示" width="100%" />
-</p>
+做它的初衷很简单：平时戴着智能手表，不想为了日常会议、聊天和灵感记录再多买一个 Plaud / Omi 之类的蓝牙吊坠，也不想把全天的原始录音传到第三方云端或者按月交转写费。既然手腕上本来就有一块带麦克风的手表，就干脆自己写了一套双端应用——手表负责低功耗录音和本地缓存，手机负责拉取、离线转写、区分说话人，再把提炼后的文字交给自己配置的模型整理成时间线，方便事后检索和提问。
 
-> *注：以上及下方界面预览均采用虚构演示数据生成，不含任何真实个人录音。*
-
----
-
-## 为什么做「语忆」？
-
-市面上的 AI 随身录音设备（Plaud / Limitless / Omi 等）往往需要额外购买专用硬件、按月订阅云服务，还要把全天原始录音上传到第三方云端。
-
-**语忆 (Yuyi)** 是一套完全解耦的**手表端 + 手机端**原生开源方案：
-- **零额外硬件、零后端部署**：不需要焊板子买吊坠，也不需要搭 Docker 服务器。一块现成的 Wear OS / 安卓手表 + 一部安卓手机即可跑通全天闭环。
-- **彻底摆脱 GMS 限制**：不依赖 Google Wearable Data Layer API，使用自研**标准蓝牙 RFCOMM（双向推拉）+ 局域网 TCP 加速**，国行小米手表（Xiaomi Watch 5 等）、OPPO、三星等 Wear OS / 安卓手表通吃。
-- **双芯真机实测调教的深度省电**：不是停留在 Demo 阶段的常驻录音，深度适配 Android 14 前台服务与高通 W5 双芯手表休眠机制——安静后真正释放 `AudioRecord` 与 `PARTIAL_WAKE_LOCK`，实测**每天定时 14 小时录音仍可轻松两天一充**。
-- **隐私优先（原声绝不出手机）**：手机端直接内置 **Silero VAD + SenseVoice（离线中文/多语 ASR）+ 3D-Speaker Cam++（离线声纹识别）**，自动区分「我」与「对方」，只有提炼出的文字才按需发送给你自己配置的任意大模型（BYOK，甚至本地 Ollama）。
-- **极简零 Gradle 编译**：纯原生 Java + Android SDK 命令行工具链（`aapt2` / `d8` / `apksigner`），几秒钟即可从源码编出双端 APK（手表端 < 1 MB，手机端 ~11 MB）。
+当前版本：手表端 `v2.2.0` / 手机端 `v2.4.0`
 
 ---
 
 ## 界面预览
 
-### 📱 手机端（手记时间线 · AI 记忆对话 · 离线模型与省电设置）
-<p align="center">
-  <img src="./docs/images/phone-showcase.png" alt="语忆手机端三核心界面展示" width="100%" />
-</p>
+> 说明：以下展示图使用虚构的日常对话数据渲染，界面布局和配色与当前源码保持一致。
 
-### ⌚ 手表端（表盘 12 点常驻图标 · 深度省电主界面 · 7 天缓存与同步）
-<p align="center">
-  <img src="./docs/images/watch-showcase.png" alt="语忆手表端三屏展示" width="100%" />
-</p>
+### 手机端（`YuyiPhone`）
+![YuyiPhone 界面预览](./docs/images/phone-showcase.png)
+
+### 手表端（`YuyiWatch`，共 3 页左右滑动）
+![YuyiWatch 界面预览](./docs/images/watch-showcase.png)
 
 ---
 
-## 系统架构
+## 它能做什么
+
+### 手表端 (`watch-app`)
+- **手动录音 + 定时自动录音**：支持设置每天或工作日定时开关（比如 `08:00–22:00`），通过 `AlarmManager` 准点启停；定时窗口外且同步完成后会自动退出前台服务，夜间待机不持唤醒锁。
+- **三档省电模式**（手表第 3 页和手机设置页均可切换并同步）：
+  - **深度省电（默认）**：连续安静 45 秒后主动释放 `AudioRecord` 和 `PARTIAL_WAKE_LOCK`，让手表主芯片进入休眠；之后每 10 秒唤醒约 1.8 秒嗅探一次人声，听到说话再切回连续录制。
+  - **语音省电**：保留 2 秒前置环形缓冲，不漏开头字，但会持续监听麦克风；包含抗误触发 VAD 与 20 分钟批量同步。
+  - **全程录**：不间断分片录制。
+- **本地压缩与 7 天缓存**：使用 16kHz / 24kbps AAC 编码（约 10 MB/小时）。手表只会在**收到手机端 `SHA-256` 校验通过的确认包**且**超过保留天数（默认 7 天）**后才删除本地文件。
+- **免 GMS 传输**：不依赖 Google Wearable Data Layer API，直接走标准蓝牙 Classic RFCOMM（支持手表推、手机主动拉），同 Wi-Fi 下大文件自动尝试局域网 TCP 加速，失败后冷却 30 分钟回退蓝牙。
+- **表盘常驻状态图标**：通过 AndroidX `OngoingActivity` 在表盘 12 点位置显示状态（录音中蓝色麦克风、同步待机原色麦克风、休眠后隐藏）。
+
+### 手机端 (`phone-app`)
+- **本地离线转写（默认）**：内置 `Sherpa-ONNX` 和 `Silero VAD`，首次在设置页下载 `SenseVoice-Small int8`（约 226 MB，提供国内镜像与 HuggingFace 双地址），原声不需要上传云端；也支持切换为云端 ASR 或多模态音频直传。
+- **本地离线声纹区分（「我」vs「对方」）**：可选下载阿里 `3D-Speaker Cam++`（约 27 MB）。除了在设置页录本人声纹外，还可以直接在手表同步过来的任意一句转写上点「这句是我说的」，用手表真实麦克风音色做校准，并支持后台批量重标历史记录。
+- **手记时间线 + 全天忙碌节律图**：自动按日期归档、跨零点自动切到新一天；顶部展示 24 小时忙碌/空闲节律图；对于静音或有效字数过少的杂音片段，源头直接跳过并在「每日时间线」与「语音备忘录」双列表中默认折叠，需要核对时点一下即可展开。
+- **对话检索（RAG）**：在「对话」页直接用自然语言问过去几天说过的事情或待办，支持流式输出，回答下方会附带可点击的蓝色原声跳转按钮。
+- **自带模型 Key（BYOK）**：支持 OpenAI 兼容接口、Google Gemini 原生接口、Anthropic Claude 原生接口，内置 DeepSeek、OpenAI、Gemini、Claude、火山方舟、硅基流动、OpenRouter、本地 Ollama 等快捷模板。
+
+---
+
+## 工作流程
 
 ```mermaid
 flowchart LR
-    subgraph W["⌚ 手表端 YuyiWatch (Wear OS / Android)"]
-        W1["手动 / 定时自动录音\n16kHz 24kbps AAC (~10MB/h)"]
-        W2["三档省电引擎\n抗误触发 VAD + AP 深度休眠"]
-        W3["本地 SQLite + 7天安全缓存\n(仅已同步+超期才清理)"]
-        W1 --> W2 --> W3
+    subgraph Watch["手表端 YuyiWatch"]
+        W1["定时 / 手动录音\n16kHz 24kbps AAC"] --> W2["抗误触发 VAD\n与深度休眠调度"] --> W3["本地 SQLite\n7天安全缓存"]
     end
 
-    subgraph SYNC["📡 免 GMS 混合同步通道"]
-        S1["Bluetooth RFCOMM 双向推拉\n断点续传 + SHA-256 校验"]
-        S2["同 Wi-Fi 局域网 TCP 极速通道\n失败自动冷却 30 分钟"]
+    subgraph Sync["免 GMS 同步"]
+        S1["蓝牙 RFCOMM 双向推拉\n断点续传 + SHA-256"]
+        S2["局域网 TCP 加速\n失败冷却 30 分钟"]
     end
 
-    subgraph P["📱 手机端 YuyiPhone (Android arm64-v8a)"]
-        P1["100% 离线语音管线 (Sherpa-ONNX)\nSilero VAD → SenseVoice ASR → 3D-Speaker 声纹"]
-        P2["低价值过滤 + 自动折叠\n有效字数 <8 跳过 · 双列表自动收起杂音片段"]
-        P3["自定义大模型分析 (BYOK)\nOpenAI / DeepSeek / Gemini / Claude / Ollama"]
-        P4["手记时间线 + 24h 节律图\n原声拖动播放 + 声纹一键校准 + RAG 记忆问答"]
-        P1 --> P2 --> P3 --> P4
+    subgraph Phone["手机端 YuyiPhone"]
+        P1["离线处理 (Sherpa-ONNX)\nSilero VAD → SenseVoice → 3D-Speaker"] --> P2["低字数过滤\n与列表自动折叠"] --> P3["用户自配 LLM\n时间线总结 / 对话检索"]
     end
 
-    W3 <--> S1
-    W3 <--> S2
-    S1 <--> P1
-    S2 <--> P1
+    W3 <--> S1 <--> P1
+    W3 <--> S2 <--> P1
 ```
 
 ---
 
-## 核心特性一览
+## 续航实测（Xiaomi Watch 5 eSIM）
 
-### ⌚ 手表端 (`watch-app`)
-- **手动 + 多时段定时自动录音**：自由设定每日/工作日定时开关（如 `09:00–21:00`），通过 `AlarmManager` 精准唤醒，定时窗口外自动退出前台服务做到 **0 唤醒锁待机**。
-- **三档省电模式（手表/手机双向同步）**：
-  - **深度省电（默认）**：人声静默 45 秒后释放 `AudioRecord` 与 `PARTIAL_WAKE_LOCK`，让手表 AP 主芯片进入深度休眠，每 10 秒短暂嗅探 1.8 秒，检测到说话立刻切回连续录制。
-  - **语音省电**：保持 2 秒前置环形缓冲（0 漏字）+ 抗误触发人声过零率 VAD + 20 分钟批量同步。
-  - **全程连续录**：无损连续分片录制。
-- **7 天防丢存储与安全清理**：16kHz / 24kbps AAC 高效压缩，本地至少稳定存满 7 天；仅当手机回传 `SHA-256` 校验通过的 `CHUNK_ACK` 且超过保留天数后才自动清理。
-- **表盘 12 点状态指示**：接入 AndroidX `OngoingActivity`，录音中显示醒目蓝色麦克风，同步待机显示原色麦克风，休眠后自动收起。
+实测环境：**Xiaomi Watch 5 eSIM（930 mAh，高通 W5 + 低功耗协处理器双芯）** + **Xiaomi 14 Pro (HyperOS)**，手表每天定时录音 `08:00–22:00`（14 小时）。
 
-### 📱 手机端 (`phone-app`)
-- **100% 离线中文/多语转写**：内置 `Sherpa-ONNX` + `Silero VAD`，首次在设置页一键下载 `SenseVoice-Small int8`（~226 MB，自带国内镜像与 HuggingFace 双源），无需任何 ASR API Key。
-- **100% 离线声纹识别（「我」vs「对方」）**：支持一键下载阿里 `3D-Speaker Cam++`（~27 MB），录入本人声纹（还支持直接点击手表历史原声中的任意一句「这句是我说的」做跨麦克风校准！），自动标出说话人并支持一键重标与实时进度条。
-- **手记时间线 + 24h 忙碌节律图**：自动按日期归档、跨午夜自动切日；顶部 24 小时节律图直观呈现一天忙闲分布；支持**无实质/极少文字记录自动折叠**，一键展开核对。
-- **语音备忘录与可拖动播放器**：内置波形预览、支持进度条拖动与 `-15s / +15s` 快进快退；悬浮吸顶切换栏 + 一键回顶。
-- **AI 记忆问答（RAG 对话）**：类似 ChatGPT 的流式对话页面，自动检索多天历史时间线与原始转写片段回答问题（如「我昨天下午和谁聊了什么方案？」「本周有哪些待办？」）。
-- **全协议自定义模型（BYOK）**：支持 `独立 ASR + 文本模型` 与 `多模态音频直传` 双引擎，兼容 OpenAI、DeepSeek、Google Gemini、Anthropic Claude、火山方舟、硅基流动、OpenRouter 以及本地 Ollama。
+先说一个客观前提：**这块表不装语忆、正常佩戴一天掉电不到 20%**（因为平时主芯片基本休眠，全靠小核扛着）。Wear OS 第三方应用无法调用小核做离线语音监听，只要开麦克风就必须唤醒高通 W5 主芯片，所以**开着全天自动录音不可能做到和完全不开一样省电**。
 
----
+在同样 22.7 小时脱电使用周期下，优化前后的 `dumpsys batterystats` 实测对比如下：
 
-## 真机实测续航数据
+| 指标（约 22.7 小时） | 早期常驻监听版 | 当前 `v2.2.0` 深度省电版 |
+| :--- | :---: | :---: |
+| **总掉电（电池 930 mAh）** | 75%（~693 mAh） | **42%（~386 mAh，剩余 58%）** |
+| **整机 Deep Doze 休眠时长** | 白天几乎未进入 | **20h 09m（88.7%）** |
+| **语忆唤醒锁 / 麦克风活跃** | 13h 36m / 13h 40m | **4h 16m / 4h 32m** |
+| **语忆 CPU 耗时** | 37m（最早曾 1h25m） | **15m 15s** |
+| **手表 Wi-Fi 活跃时长** | 7h 25m（33%） | **1h 37m（7.1%）** |
 
-测试设备：**Xiaomi Watch 5 eSIM（930 mAh，高通 W5 + 低功耗协处理器双芯）**，自动定时录音 `08:00–22:00`（全天 14 小时开启）：
-
-| 实测指标（约 22.7 小时脱电运行） | 传统常驻监听版 | 语忆 `v2.2.0` 深度省电版 | 改善幅度 |
-| :--- | :---: | :---: | :---: |
-| **全天总掉电** | 75%（~693 mAh） | **42%（~386 mAh，剩余 58%）** | **耗电降低 44%，可撑 2 天** |
-| **整机 Deep Doze 深度休眠** | 白天几乎无法入睡 | **20h 09m（88.7%）** | **大核真正进入休眠** |
-| **录音服务唤醒锁 / 麦克风时长** | 13h 36m / 13h 40m | **4h 16m / 4h 32m** | **下降约 68%** |
-| **手表 CPU 累计消耗** | 37m ~ 1h25m | **15m 15s** | **大幅降低** |
-| **手表 Wi-Fi 活跃时长** | 7h 25m（33%） | **1h 37m（7.1%）** | **消灭射频风暴（-78%）** |
-
-> 手机端（Xiaomi 14 Pro）后台常驻 7.5 小时 + 蓝牙同步 13 MB 语音 + 本地 SenseVoice 离线转写与声纹识别，累计唤醒锁仅 **0.4 秒**，功耗几乎无感。
+实测结果：满电 `23:15` 拔掉充电器，次日 `21:58` 剩余 `58%`，正常使用可以撑到接近两天一充。同期手机端后台运行 7.5 小时（蓝牙同步 12.9 MB 语音 + 本地 SenseVoice 转写与声纹推理），唤醒锁累计 `0.4 秒`，感知不到明显额外耗电。
 
 ---
 
-## 快速编译（零 Gradle）
+## 已知限制与权衡
 
-### 环境要求
+在决定使用或二次开发前，建议先了解下面几条现实限制：
+
+1. **深度省电的漏字权衡**：选择默认的「深度省电」后，如果周围连续安静超过 45 秒进入休眠，再次突然开口说话时，最开头 **2～8 秒**的内容可能会漏录（醒来后整段对话会完整保留）。如果不能接受漏开头，可在设置里切回「语音省电」（2 秒前置缓冲，0 漏字，但耗电会高于深度省电）。
+2. **已验证的设备范围**：目前长期实测仅覆盖 **Xiaomi Watch 5 eSIM + Xiaomi 14 Pro**。由于走标准 Android API 和蓝牙 RFCOMM，其他 Wear OS / 国产安卓手表理论上兼容，但不同厂商的后台保活策略差异较大，遇到问题欢迎提 Issue。
+3. **手机 CPU 架构**：仓库目前仅预置了 `arm64-v8a` 的 `libsherpa-onnx-jni.so`（覆盖近几年绝大多数 64 位安卓手机），暂未打包 `armeabi-v7a` 或 `x86_64`。
+4. **不支持 Apple Watch / iOS**：watchOS 不对第三方应用开放后台常驻长录音能力。
+5. **Android 14 后台麦克风权限限制**：手表端覆盖安装或重启后，如果只由后台广播自启而从未打开过前台界面，Android 14 会拦截后台直接申请 `FOREGROUND_SERVICE_TYPE_MICROPHONE`。装完包或重启手表后点开一次手表端「语忆」即可恢复正常。
+
+---
+
+## 编译与安装
+
+项目没有使用 Gradle，直接用原生 `javac` 和 Android SDK 自带的 `aapt2` / `d8` / `zipalign` / `apksigner` 构建，双端从零编译大约十来秒。
+
+### 环境依赖
 - **JDK 11+**（推荐 OpenJDK 17）
-- **Android SDK**（包含 `build-tools;34.0.0` 及 `platforms;android-34`，无需安装 Android Studio，仅需 `cmdline-tools` 即可）
-- `zip`、`keytool`（系统或 JDK 自带）
+- **Android SDK**（需要 `build-tools;34.0.0` 和 `platforms;android-34`，装 Android Command-line Tools 即可，不必装 Android Studio）
+- `zip`、`keytool`
 
-### 一键编译双端 APK
+### 编译双端 APK
 
 ```bash
-git clone https://github.com/xcl-zyl/yuyi.git yuyi
+git clone https://github.com/xcl-zyl/yuyi.git
 cd yuyi
 
-# 如未自动探测到 SDK，可显式指定 ANDROID_HOME
+# 如果脚本未自动找到 SDK，可手动指定
 # export ANDROID_HOME=/path/to/android-sdk
 
-# 一键编译手表端与手机端 APK
 bash build-all.sh
 ```
 
-也可以单独编译：
-```bash
-bash watch-app/build.sh   # 输出 watch-app/YuyiWatch.apk
-bash phone-app/build.sh   # 输出 phone-app/YuyiPhone.apk
-```
+编译产物位于 `watch-app/YuyiWatch.apk`（约 850 KB）和 `phone-app/YuyiPhone.apk`（约 11 MB）。
 
-> 默认会自动生成本地测试签名 `debug-watch.keystore` / `debug-phone.keystore`（已加入 `.gitignore`）。如需正式签名，可通过环境变量传入：`YUYI_KEYSTORE`、`YUYI_STORE_PASS`、`YUYI_KEY_PASS`、`YUYI_KEY_ALIAS`。
+> 脚本默认会在本地生成测试签名 `debug-watch.keystore` / `debug-phone.keystore`（已加入 `.gitignore`）。如需使用自己的正式签名，可通过环境变量指定：`YUYI_KEYSTORE`、`YUYI_STORE_PASS`、`YUYI_KEY_PASS`、`YUYI_KEY_ALIAS`。
 
----
+### 安装与初始化
 
-## 安装与首次使用指引
-
-1. **安装到手机与手表**
+1. **确保手表和手机已在系统蓝牙中完成配对**。
+2. 通过 ADB 安装（也可直接传到手机安装）：
    ```bash
    adb -s <PHONE_SERIAL> install -r phone-app/YuyiPhone.apk
    adb -s <WATCH_SERIAL> install -r watch-app/YuyiWatch.apk
    ```
-2. **基础权限（关键）**
-   - **手表端**：授予录音权限、通知权限、附近设备（蓝牙）权限，并在手表 App 第 2 页开启「忽略电池优化」。
-   - **手机端**：授予附近设备（蓝牙）与通知权限；如为小米 HyperOS / 华为 / OPPO 等国产系统，强烈建议在系统设置中开启**「自启动」**并将省电策略设为**「无限制」**，避免后台蓝牙监听被冻结。
-3. **手机端 1 分钟完成 AI 配置**
-   - 打开手机「语忆」→「设置」：
-     1. 点击下载内置离线转写模型 **`SenseVoice (~226 MB)`**（免费、离线、隐私安全）；
-     2. （可选）下载离线声纹模型 **`3D-Speaker Cam++ (~27 MB)`** 并录 1～2 句声音即可自动区分「我」和「对方」；
-     3. 在「文本分析与对话模型」中选择任一厂商模板（DeepSeek / OpenAI / Gemini / Claude / 火山方舟 / 硅基流动 / 本地 Ollama）填入你自己的 API Key，保存即可开始自动分析！
+3. **权限配置**：
+   - **手表端**：首次打开授予录音、通知、附近设备（蓝牙）权限；滑到**第 3 页「同步与存储」**点击开启「忽略电池优化」。
+   - **手机端**：授予附近设备（蓝牙）与通知权限。如果是小米 HyperOS / 华为 / OPPO / vivo，请务必在系统应用设置中开启**「自启动」**，并将省电策略改为**「无限制」**，否则息屏后后台蓝牙服务会被系统冻结。
+4. **模型配置**：
+   - 打开手机端「设置」→ 下载离线转写模型 `SenseVoice`（~226 MB）；
+   - （可选）下载离线声纹模型 `3D-Speaker Cam++`（~27 MB）并录入 1～2 句本人声音；
+   - 在「文本分析与对话模型」中选择任一厂商模板，填入自己的 API Key 保存即可。
+
+---
+
+## 常见问题（FAQ）
+
+**Q：手机息屏一段时间后，手表录完音不会自动传过来？**
+大概率是手机系统把后台服务冻结了。请检查系统设置里是否给「语忆」开启了「自启动」和「省电策略：无限制」。另外，手表在电池录音期间默认改为批量同步（攒够 5 段 / 1.5 MB / 20 分钟才统一传一次，以减少蓝牙和 Wi-Fi 耗电）；想立刻看到，可以在手机首页点右上角手表胶囊 →「立即从手表拉取同步」，或者在手表第 3 页点「立即同步手机」。
+
+**Q：离线模型在 App 内下载慢或失败怎么办？**
+内置下载器默认优先走 `hf-mirror.com` 镜像并自动回退 HuggingFace / GitHub。如果网络受限，也可以在电脑上手动下载对应文件放到手机目录 `/sdcard/Android/data/com.yaling.yuyi.phone/files/` 下（具体文件名见 [LocalAsrEngine.java](./phone-app/src/com/yaling/yuyi/phone/LocalAsrEngine.java) 与 [SpeakerVoiceprintEngine.java](./phone-app/src/com/yaling/yuyi/phone/SpeakerVoiceprintEngine.java)）。
+
+**Q：我的录音和转写数据会上传到哪里？**
+原始音频、离线转写原文和声纹向量全部存在你手机本地私有目录和 SQLite 中，源码不含任何第三方云后端或统计代码。只有在触发文本总结或对话问答时，应用才会把文本发送给你自己在设置页填写的模型 API；如果你在设置里填写本地 Ollama 地址，整条链路可以完全离线运行。
 
 ---
 
@@ -165,50 +158,41 @@ bash phone-app/build.sh   # 输出 phone-app/YuyiPhone.apk
 
 ```text
 yuyi/
-├── build-all.sh                 # 一键编译手表 + 手机双端 APK
-├── PROTOCOL.md                  # 蓝牙 RFCOMM + 局域网 TCP 混合同步协议说明
-├── THIRD_PARTY_NOTICES.md       # 第三方开源组件与离线模型许可声明
+├── build-all.sh                 # 一键编译手表 + 手机 APK
+├── PROTOCOL.md                  # 蓝牙 RFCOMM + LAN TCP 混合同步协议
+├── THIRD_PARTY_NOTICES.md       # 第三方开源库与离线模型许可
 ├── LICENSE                      # MIT License
-├── watch-app/                   # 手表端（Wear OS / Android 8.0+）
+├── watch-app/                   # 手表端（minSdk 26 / targetSdk 34）
 │   ├── build.sh
 │   ├── AndroidManifest.xml
 │   ├── libs/                    # AndroidX Core & Wear Ongoing
-│   ├── res/                     # 图标与资源
 │   └── src/com/yaling/yuyi/watch/
-│       ├── SeamlessAacRecorder.java   # AAC 分片编码 + 抗误触发 VAD + AP 深度休眠
-│       ├── WatchRecorderService.java  # 前台服务 + OngoingActivity + 定时守护
-│       ├── WatchSyncManager.java      # 批量蓝牙同步 + 双向拉取 + LAN 加速 + 冷却
-│       ├── ScheduleEngine.java        # 多时段定时引擎
-│       ├── ChunkDb.java               # 本地 7 天安全存储与清理
-│       └── MainActivity.java          # 圆形表盘双页原生 UI
-└── phone-app/                   # 手机端（Android 8.0+ arm64-v8a）
+│       ├── SeamlessAacRecorder.java   # AAC 编码、抗误触发 VAD 与 AP 深度休眠
+│       ├── WatchRecorderService.java  # 前台服务、OngoingActivity 与闹钟守护
+│       ├── WatchSyncManager.java      # 批量同步、双向拉取与 LAN 加速
+│       ├── ScheduleEngine.java        # 定时窗口调度
+│       ├── ChunkDb.java               # 本地数据库与 7 天安全清理
+│       └── MainActivity.java          # 圆形表盘 3 页界面
+└── phone-app/                   # 手机端（minSdk 26 / targetSdk 34, arm64-v8a）
     ├── build.sh
     ├── AndroidManifest.xml
-    ├── libs/                    # sherpa-onnx.jar + kotlin-stdlib.jar
+    ├── libs/                    # sherpa-onnx.jar, kotlin-stdlib.jar
     ├── jniLibs/arm64-v8a/       # libsherpa-onnx-jni.so
     ├── res/raw/                 # silero_vad_int8.onnx
     └── src/com/yaling/yuyi/phone/
-        ├── PhoneSyncService.java      # 蓝牙 RFCOMM + LAN 接收 + 主动拉取服务
-        ├── LocalAsrEngine.java        # Silero VAD + SenseVoice 离线转写引擎
-        ├── SpeakerVoiceprintEngine.java # 3D-Speaker Cam++ 离线声纹引擎
-        ├── AnalysisPipeline.java      # 异步分析管线 + 低内容源头过滤 + 进度追踪
-        ├── MemoryRagEngine.java       # 本地时间线/原文检索 + 流式对话问答
-        ├── ModelClient.java           # OpenAI / Gemini / Anthropic 多协议适配
-        ├── TimelineView.java          # 手记时间线 + 节律图 + 自动折叠 + 波形抽屉
-        ├── ChatView.java              # 流式记忆问答界面
-        └── SettingsView.java          # 模型配置 + 声纹库管理 + 手表三档省电遥控
+        ├── PhoneSyncService.java      # 蓝牙 RFCOMM + LAN 接收与主动拉取
+        ├── LocalAsrEngine.java        # Silero VAD + SenseVoice 离线转写
+        ├── SpeakerVoiceprintEngine.java # 3D-Speaker Cam++ 声纹提取与比对
+        ├── AnalysisPipeline.java      # 异步分析管线、低字数过滤与进度反馈
+        ├── MemoryRagEngine.java       # 本地时间线/原文检索与流式问答
+        ├── ModelClient.java           # OpenAI / Gemini / Anthropic 协议适配
+        ├── TimelineView.java          # 手记时间线、忙碌节律图与自动折叠
+        ├── ChatView.java              # 对话问答页
+        └── SettingsView.java          # 模型、声纹与手表遥控设置页
 ```
-
----
-
-## 隐私与安全承诺
-
-- 所有音频切片、离线转写原文、声纹向量均仅保存在你自己的手机私有存储（SQLite + App 私有目录）中。
-- 项目源码不含任何硬编码 API Key、埋点统计或第三方云后端。
-- 仅在执行文字总结或 AI 问答时，才会将文本内容直连发送至你在设置中自行配置的模型 API（如果配置本地 Ollama，则可做到 100% 全链路离线）。
 
 ---
 
 ## License
 
-本项目采用 [MIT License](./LICENSE) 开源。所集成的第三方组件与模型许可详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
+基于 [MIT License](./LICENSE) 开源。所集成的第三方库与离线模型协议详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。

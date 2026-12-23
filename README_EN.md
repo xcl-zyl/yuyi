@@ -1,46 +1,45 @@
 # Yuyi (语忆)
 
-<p align="center">
-  <strong>Turn your existing Wear OS / Android smartwatch into a privacy-first, all-day AI voice memory assistant</strong><br/>
-  Zero Extra Hardware · Zero Self-Hosted Backend · No GMS Required · 100% On-Device Offline ASR & Speaker Voiceprint
-</p>
+[简体中文](./README.md) | [English](./README_EN.md) | [Sync Protocol](./PROTOCOL.md) | [Third-Party Notices](./THIRD_PARTY_NOTICES.md)
 
-<p align="center">
-  <a href="./README.md">简体中文</a> | <b>English</b> | <a href="./PROTOCOL.md">Sync Protocol</a> | <a href="./THIRD_PARTY_NOTICES.md">Third-Party Notices</a>
-</p>
+A standalone **Wear OS / Android Smartwatch + Android Phone** voice logger and personal memory assistant.
 
-<p align="center">
-  <img src="./docs/images/hero-banner.png" alt="Yuyi Watch & Phone Showcase" width="100%" />
-</p>
+I built Yuyi because I already wear a smartwatch every day and didn't want to carry an extra AI pendant (like Plaud or Omi), pay monthly transcription subscriptions, or upload raw daily audio to third-party servers. The watch handles low-power recording and 7-day local buffering; the phone syncs audio over standard Bluetooth/LAN, runs offline speech-to-text and speaker identification locally, and sends only distilled transcripts to your own LLM to build a searchable daily timeline.
 
-> *Note: All preview screens below use fictional sample data for demonstration only.*
+Current versions: Watch `v2.2.0` / Phone `v2.4.0`
 
 ---
 
-## Why Yuyi?
+## Screenshots
 
-Commercial AI wearables (Plaud, Limitless, Omi, etc.) typically require buying dedicated pendant hardware, paying recurring subscriptions, and uploading raw daily audio to third-party servers.
+> *All preview screens use fictional sample conversations. Layout and color tokens match the actual source code.*
 
-**Yuyi** is a standalone **Watch + Phone** native open-source solution:
-- **Zero extra hardware, zero server deployment**: Runs directly on your existing Wear OS / Android watch and Android phone.
-- **No Google Play Services (GMS) dependency**: Uses standard **Bluetooth Classic RFCOMM (bidirectional push/pull) + optional LAN TCP turbo**, working across global and Chinese Wear OS / Android watches (tested extensively on Xiaomi Watch 5 eSIM + Xiaomi 14 Pro).
-- **Real-device deep sleep battery tuning**: Engineered for dual-chip Wear OS watches (e.g., Snapdragon W5 + low-power MCU). After quiet periods, Yuyi releases both `AudioRecord` and `PARTIAL_WAKE_LOCK` so the watch AP enters true deep sleep—achieving **~2-day battery life with 14 hours/day scheduled recording**.
-- **Privacy-first (raw audio stays on your phone)**: Built-in **Silero VAD + SenseVoice multilingual offline ASR + 3D-Speaker Cam++ offline voiceprint** runs 100% on-device via `Sherpa-ONNX`. Only distilled transcripts are sent to your own BYOK LLM (OpenAI, DeepSeek, Gemini, Claude, or local Ollama).
-- **Zero-Gradle ultra-fast build**: Pure Java + Android SDK CLI (`aapt2` / `d8` / `apksigner`). Builds both APKs in seconds (`Watch < 1 MB`, `Phone ~11 MB`).
+### Phone Companion App (`YuyiPhone`)
+![YuyiPhone Preview](./docs/images/phone-showcase.png)
+
+### Watch Standalone App (`YuyiWatch`, 3 swipeable pages)
+![YuyiWatch Preview](./docs/images/watch-showcase.png)
 
 ---
 
-## Visual Preview
+## What It Does
 
-### Phone Companion App (Timeline · Streaming Memory Chat · Offline Models & Power Settings)
-<p align="center">
-  <img src="./docs/images/phone-showcase.png" alt="Yuyi Phone App Screens" width="100%" />
-</p>
+### Watch (`watch-app`)
+- **Manual + Scheduled Auto Recording**: Configure daily or weekday recording windows (e.g., `08:00–22:00`) via `AlarmManager`. Outside active windows (once pending files finish syncing), the foreground service exits cleanly with zero wake locks.
+- **3 Power Modes** (synced between watch page 3 and phone settings):
+  - **Deep Sleep (Default)**: After 45s of silence, releases both `AudioRecord` and `PARTIAL_WAKE_LOCK` so the watch AP sleeps; wakes briefly every 10s (~1.8s sniff) and resumes continuous recording when speech is detected.
+  - **Smart VAD**: Keeps a 2s pre-roll ring buffer (zero clipped openings) with anti-false-trigger ZCR VAD and 20-minute batched syncing.
+  - **Continuous**: Uninterrupted chunked recording.
+- **7-Day Verified Local Cache**: Compresses audio to 16kHz / 24kbps AAC (~10 MB/hour). Files are deleted on-watch only after receiving a `SHA-256`-verified `CHUNK_ACK` from the phone and passing the retention window (7 days by default).
+- **No GMS Required**: Uses standard Bluetooth Classic RFCOMM (bidirectional push/pull) instead of Google Wearable Data Layer, plus optional same-Wi-Fi LAN TCP acceleration (with a 30-minute cooldown on failure).
+- **Watchface Status Indicator**: Uses AndroidX `OngoingActivity` at the 12 o'clock position (blue mic while recording, neutral mic while syncing, hidden when idle/sleeping).
 
-### Watch Standalone App (12 o'clock Status Icon · Deep Sleep Recorder · 7-Day Cache & Sync)
-<p align="center">
-  <img src="./docs/images/watch-showcase.png" alt="Yuyi Watch App Screens" width="100%" />
-</p>
+### Phone (`phone-app`)
+- **On-Device Offline ASR (Default)**: Bundles `Sherpa-ONNX` + `Silero VAD` and downloads `SenseVoice-Small int8` (~226 MB) in-app on first setup so raw audio never leaves your phone. Cloud ASR and direct multimodal audio LLMs are also supported.
+- **On-Device Speaker Voiceprint ("Me" vs "Others")**: Optional in-app download of Alibaba `3D-Speaker Cam++` (~27 MB). You can enroll via phone mic or tap any sentence in a synced watch recording ("This is me") to calibrate against the watch microphone and batch-relabel history.
+- **Daily Timeline + 24h Rhythm Chart**: Auto-rolls over at midnight, renders a 24-hour busy/idle bar chart, skips ultra-short noise clips (`<8` meaningful chars), and auto-collapses low-content entries in both Timeline and Voice Memos tabs with one-tap expand.
+- **Streaming Memory Q&A (RAG)**: Ask questions across multi-day timelines and transcripts with SSE streaming and clickable audio reference chips.
+- **Bring Your Own Key (BYOK)**: Supports OpenAI-compatible APIs, native Google Gemini, native Anthropic Claude, and local Ollama.
 
 ---
 
@@ -48,96 +47,99 @@ Commercial AI wearables (Plaud, Limitless, Omi, etc.) typically require buying d
 
 ```mermaid
 flowchart LR
-    subgraph W["⌚ Watch App (YuyiWatch)"]
-        W1["Manual & Multi-Window Scheduled Recording\n16kHz 24kbps AAC (~10MB/h)"]
-        W2["3-Tier Power Modes\nAnti-Noise VAD + True AP Deep Sleep"]
-        W3["Local SQLite + 7-Day Safe Retention\n(Deletes only after SHA-256 ACK & expiry)"]
-        W1 --> W2 --> W3
+    subgraph Watch["Watch App (YuyiWatch)"]
+        W1["Manual / Scheduled\n16kHz 24kbps AAC"] --> W2["Anti-Noise VAD &\nAP Deep Sleep"] --> W3["Local SQLite\n7-Day Safe Cache"]
     end
 
-    subgraph SYNC["📡 GMS-Free Hybrid Sync"]
-        S1["Bluetooth RFCOMM Push/Pull\nChunk Resume + SHA-256 Verification"]
-        S2["Same-Wi-Fi LAN TCP Turbo\n30-min Fail Cooldown"]
+    subgraph Sync["GMS-Free Sync"]
+        S1["Bluetooth RFCOMM Push/Pull\nResume + SHA-256"]
+        S2["LAN TCP Turbo\n30-min Fail Cooldown"]
     end
 
-    subgraph P["📱 Phone App (YuyiPhone)"]
-        P1["100% Offline Speech Pipeline (Sherpa-ONNX)\nSilero VAD → SenseVoice ASR → 3D-Speaker Voiceprint"]
-        P2["Low-Content Filtering & Auto-Collapse\nSkips <8 meaningful chars · Collapses noise entries"]
-        P3["BYOK LLM Analyzer\nOpenAI / DeepSeek / Gemini / Claude / Ollama"]
-        P4["Daily Timeline + 24h Rhythm Chart\nSeekable Audio Player + Voiceprint Calibration + RAG Chat"]
-        P1 --> P2 --> P3 --> P4
+    subgraph Phone["Phone App (YuyiPhone)"]
+        P1["Offline Pipeline (Sherpa-ONNX)\nSilero VAD → SenseVoice → 3D-Speaker"] --> P2["Low-Content Filter &\nUI Auto-Collapse"] --> P3["BYOK LLM\nTimeline & RAG Chat"]
     end
 
-    W3 <--> S1
-    W3 <--> S2
-    S1 <--> P1
-    S2 <--> P1
+    W3 <--> S1 <--> P1
+    W3 <--> S2 <--> P1
 ```
 
 ---
 
-## Key Features
+## Battery Benchmark (Xiaomi Watch 5 eSIM)
 
-### Watch (`watch-app`)
-- **Manual & Scheduled Auto Recording**: Flexible daily/weekday time windows (`AlarmManager`), automatically stopping the foreground service outside windows for zero idle drain.
-- **3-Tier Power Modes (synced with phone)**:
-  - **Deep Sleep (Default)**: Releases `AudioRecord` and `PARTIAL_WAKE_LOCK` after 45s of silence so the watch AP sleeps; wakes briefly every 10s (1.8s sniff) and resumes continuous recording immediately when speech is detected.
-  - **Smart VAD**: Zero-clip 2s pre-roll ring buffer + anti-false-trigger ZCR VAD + batched 20-minute sync.
-  - **Continuous**: Uninterrupted recording.
-- **7-Day Verified Retention**: Compresses to 16kHz 24kbps AAC and only deletes local segments once confirmed by the phone's `SHA-256` ACK and past the retention window.
+Test setup: **Xiaomi Watch 5 eSIM (930 mAh, Snapdragon W5 dual-chip)** + **Xiaomi 14 Pro (HyperOS)**, scheduled `08:00–22:00` (14h/day).
 
-### Phone (`phone-app`)
-- **Offline ASR & Speaker Identification**: One-tap in-app download for `SenseVoice-Small int8` (~226 MB) and `3D-Speaker Cam++` (~27 MB) with dual mirrors. Tap any sentence in a watch recording to enroll/calibrate your own watch-mic voiceprint and relabel historical segments with live progress tracking.
-- **Timeline, 24h Rhythm Chart & Auto-Collapse**: Visualizes daily busyness across 24 hours, switches dates automatically at midnight, and automatically collapses low-content/silent segments with one-tap expand/collapse.
-- **Streaming Memory Chat (RAG)**: Ask natural-language questions across your multi-day voice timeline and raw transcripts with SSE streaming.
-- **Multi-Protocol BYOK**: Supports both `Offline/Cloud ASR + Text LLM` and `Direct Multimodal Audio LLM` across OpenAI, DeepSeek, Gemini, Anthropic Claude, Volcengine Ark, SiliconFlow, OpenRouter, and local Ollama.
+Baseline context: **without Yuyi, this watch drains under 20% per day** because the Snapdragon W5 AP stays mostly suspended while the low-power MCU handles the watchface and sensors. Third-party Wear OS apps cannot run custom VAD on the MCU, so any background recording will draw more power than pure idle.
 
----
+Comparing `dumpsys batterystats` over ~22.7h off-charger:
 
-## Real-Device Battery Benchmark
+| Metric (~22.7h off-charger) | Earlier Always-Listening Build | Current `v2.2.0` Deep Sleep |
+| :--- | :---: | :---: |
+| **Total Drain (930 mAh)** | 75% (~693 mAh) | **42% (~386 mAh, 58% left)** |
+| **System Deep Doze** | Minimal during daytime | **20h 09m (88.7%)** |
+| **App WakeLock / Mic Active** | 13h 36m / 13h 40m | **4h 16m / 4h 32m** |
+| **App CPU Time** | 37m (originally 1h25m) | **15m 15s** |
+| **Watch Wi-Fi Active** | 7h 25m (33%) | **1h 37m (7.1%)** |
 
-Tested on **Xiaomi Watch 5 eSIM (930 mAh, Snapdragon W5 dual-chip)** with `08:00–22:00` (14h/day) scheduled recording over **22h 44m** off-charger:
-
-| Metric (22.7h off-charger) | Always-On Listening | Yuyi `v2.2.0` Deep Sleep | Improvement |
-| :--- | :---: | :---: | :---: |
-| **Total Battery Drain** | 75% (~693 mAh) | **42% (~386 mAh, 58% left)** | **-44% drain (~2 days/charge)** |
-| **System Deep Doze** | Minimal during daytime | **20h 09m (88.7%)** | **True AP deep sleep** |
-| **App WakeLock / Mic Active** | 13h 36m / 13h 40m | **4h 16m / 4h 32m** | **-68%** |
-| **Watch Wi-Fi Active** | 7h 25m (33%) | **1h 37m (7.1%)** | **-78% radio overhead** |
+On the phone side (7.5h background run, 12.9 MB synced over BT + local SenseVoice & voiceprint inference), Yuyi held only `0.4s` of wake locks in total.
 
 ---
 
-## Build From Source (Zero Gradle)
+## Known Limitations & Tradeoffs
 
-### Prerequisites
+1. **Deep Sleep wake latency**: After >45s of silence, the first **2–8 seconds** of a new sudden conversation may be clipped while the watch wakes from deep sleep. Switch to **Smart VAD** mode if you need zero-clip 2s pre-roll (at higher battery usage).
+2. **Tested hardware**: Extensively field-tested on **Xiaomi Watch 5 eSIM + Xiaomi 14 Pro**. Other Wear OS / Android watches should work since only standard Android and Bluetooth RFCOMM APIs are used, though vendor background-kill policies vary.
+3. **ABI support**: Only `arm64-v8a` (`libsherpa-onnx-jni.so`) is currently bundled for the phone app.
+4. **No Apple Watch / iOS**: watchOS does not permit persistent third-party background audio capture.
+5. **Android 14 background mic restriction**: After reinstalling or rebooting the watch, open the watch app once in the foreground so Android 14 grants `FOREGROUND_SERVICE_TYPE_MICROPHONE` eligibility.
+
+---
+
+## Build From Source (No Gradle)
+
+Both apps compile directly with `javac` and Android SDK CLI tools (`aapt2`, `d8`, `zipalign`, `apksigner`) in ~15 seconds.
+
+### Requirements
 - **JDK 11+** (OpenJDK 17 recommended)
 - **Android SDK** with `build-tools;34.0.0` and `platforms;android-34`
-- `zip` and `keytool`
+- `zip`, `keytool`
 
-### Build Both APKs
+### Build & Install
+
 ```bash
-git clone https://github.com/xcl-zyl/yuyi.git yuyi
+git clone https://github.com/xcl-zyl/yuyi.git
 cd yuyi
 
-# Optional if SDK is in a custom path:
+# Optional if SDK isn't auto-detected:
 # export ANDROID_HOME=/path/to/android-sdk
 
 bash build-all.sh
-```
-Outputs:
-- `watch-app/YuyiWatch.apk`
-- `phone-app/YuyiPhone.apk`
 
-Install via ADB:
-```bash
+# Pair watch & phone in system Bluetooth first, then install:
 adb -s <PHONE_SERIAL> install -r phone-app/YuyiPhone.apk
 adb -s <WATCH_SERIAL> install -r watch-app/YuyiWatch.apk
 ```
 
-> Local debug keystores (`debug-watch.keystore` / `debug-phone.keystore`) are auto-generated and git-ignored. For release signing, export `YUYI_KEYSTORE`, `YUYI_STORE_PASS`, `YUYI_KEY_PASS`, and `YUYI_KEY_ALIAS`.
+> Local debug keystores (`debug-watch.keystore` / `debug-phone.keystore`) are auto-generated and git-ignored. Set `YUYI_KEYSTORE`, `YUYI_STORE_PASS`, `YUYI_KEY_PASS`, and `YUYI_KEY_ALIAS` for release signing.
+
+### First-Time Setup Notes
+- **Watch**: Grant microphone, notification, and nearby-devices permissions; swipe to **Page 3 (Sync & Storage)** and enable "Ignore battery optimizations".
+- **Phone**: Grant nearby-devices and notification permissions. On aggressive Android ROMs (HyperOS / MIUI / ColorOS / HarmonyOS), enable **Auto-start** and set Battery Saver to **No restrictions** for Yuyi.
+- **Models**: Open Phone **Settings** → download offline `SenseVoice` (~226 MB), optionally download `3D-Speaker Cam++` (~27 MB), and enter your LLM API key (or local Ollama URL).
+
+---
+
+## FAQ
+
+**Q: Why doesn't the watch upload immediately after every short sentence?**
+While recording on battery, the watch batches uploads (5 chunks, 1.5 MB, or 20 minutes) to avoid constant Bluetooth/Wi-Fi radio wakeups. Tap the watch status pill on the phone ("Sync now") or the button on Watch Page 3 to force an immediate sync.
+
+**Q: Where does my audio data go?**
+Raw audio, offline transcripts, and voiceprint embeddings stay strictly in your phone's local app storage and SQLite database. Only text transcripts are sent to the LLM endpoint you configure (or 100% offline if pointing to local Ollama).
 
 ---
 
 ## License
 
-Released under the [MIT License](./LICENSE). See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for bundled open-source libraries and model attributions.
+[MIT License](./LICENSE). See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for bundled library and model licenses.
