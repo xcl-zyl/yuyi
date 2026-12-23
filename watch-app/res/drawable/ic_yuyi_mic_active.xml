@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Active Recording Watchface Icon: Crisp Apple Blue microphone -->
+    <path
+        android:fillColor="#0A84FF"
+        android:pathData="M12,3 C9.79,3 8,4.79 8,7 L8,12 C8,14.21 9.79,16 12,16 C14.21,16 16,14.21 16,12 L16,7 C16,4.79 14.21,3 12,3 Z" />
+    <path
+        android:strokeColor="#0A84FF"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M5.5,11.5 C5.5,15.09 8.41,18 12,18 C15.59,18 18.5,15.09 18.5,11.5 M12,18 L12,21 M9,21 L15,21" />
+</vector>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Active Watch Recording Phone Status Icon: Apple Blue microphone with dual acoustic waves -->
+    <path
+        android:fillColor="#0A84FF"
+        android:pathData="M12,3.5 C10.07,3.5 8.5,5.07 8.5,7 L8.5,12 C8.5,13.93 10.07,15.5 12,15.5 C13.93,15.5 15.5,13.93 15.5,12 L15.5,7 C15.5,5.07 13.93,3.5 12,3.5 Z" />
+    <path
+        android:strokeColor="#0A84FF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M6.2,11.5 C6.2,14.7 8.8,17.3 12,17.3 C15.2,17.3 17.8,14.7 17.8,11.5 M12,17.3 L12,20.5 M9.2,20.5 L14.8,20.5" />
+    <!-- Active acoustic arcs on both sides so even monochrome status bar clearly distinguishes recording vs idle -->
+    <path
+        android:strokeColor="#0A84FF"
+        android:strokeWidth="1.7"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M3.2,6.8 C1.4,8.9 1.4,12.1 3.2,14.2 M20.8,6.8 C22.6,8.9 22.6,12.1 20.8,14.2" />
+</vector>

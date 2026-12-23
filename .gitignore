@@ -1,0 +1,22 @@
+# Build artifacts & compiled APKs
+**/build/
+*.apk
+*.idsig
+*.aab
+*.dex
+*.class
+
+# Private signing keys & local secrets
+*.keystore
+*.jks
+*.p12
+yuyi_seed_config.json
+local.properties
+.env
+
+# OS & IDE metadata
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+.vscode/
