@@ -9,6 +9,12 @@
   <a href="./README.md">简体中文</a> | <b>English</b> | <a href="./PROTOCOL.md">Sync Protocol</a> | <a href="./THIRD_PARTY_NOTICES.md">Third-Party Notices</a>
 </p>
 
+<p align="center">
+  <img src="./docs/images/hero-banner.png" alt="Yuyi Watch & Phone Showcase" width="100%" />
+</p>
+
+> *Note: All preview screens below use fictional sample data for demonstration only.*
+
 ---
 
 ## Why Yuyi?
@@ -21,6 +27,20 @@ Commercial AI wearables (Plaud, Limitless, Omi, etc.) typically require buying d
 - **Real-device deep sleep battery tuning**: Engineered for dual-chip Wear OS watches (e.g., Snapdragon W5 + low-power MCU). After quiet periods, Yuyi releases both `AudioRecord` and `PARTIAL_WAKE_LOCK` so the watch AP enters true deep sleep—achieving **~2-day battery life with 14 hours/day scheduled recording**.
 - **Privacy-first (raw audio stays on your phone)**: Built-in **Silero VAD + SenseVoice multilingual offline ASR + 3D-Speaker Cam++ offline voiceprint** runs 100% on-device via `Sherpa-ONNX`. Only distilled transcripts are sent to your own BYOK LLM (OpenAI, DeepSeek, Gemini, Claude, or local Ollama).
 - **Zero-Gradle ultra-fast build**: Pure Java + Android SDK CLI (`aapt2` / `d8` / `apksigner`). Builds both APKs in seconds (`Watch < 1 MB`, `Phone ~11 MB`).
+
+---
+
+## Visual Preview
+
+### Phone Companion App (Timeline · Streaming Memory Chat · Offline Models & Power Settings)
+<p align="center">
+  <img src="./docs/images/phone-showcase.png" alt="Yuyi Phone App Screens" width="100%" />
+</p>
+
+### Watch Standalone App (12 o'clock Status Icon · Deep Sleep Recorder · 7-Day Cache & Sync)
+<p align="center">
+  <img src="./docs/images/watch-showcase.png" alt="Yuyi Watch App Screens" width="100%" />
+</p>
 
 ---
 

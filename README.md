@@ -9,6 +9,12 @@
   <b>简体中文</b> | <a href="./README_EN.md">English</a> | <a href="./PROTOCOL.md">通信协议</a> | <a href="./THIRD_PARTY_NOTICES.md">开源许可与致谢</a>
 </p>
 
+<p align="center">
+  <img src="./docs/images/hero-banner.png" alt="语忆 Yuyi 双端全景展示" width="100%" />
+</p>
+
+> *注：以上及下方界面预览均采用虚构演示数据生成，不含任何真实个人录音。*
+
 ---
 
 ## 为什么做「语忆」？
@@ -21,6 +27,20 @@
 - **双芯真机实测调教的深度省电**：不是停留在 Demo 阶段的常驻录音，深度适配 Android 14 前台服务与高通 W5 双芯手表休眠机制——安静后真正释放 `AudioRecord` 与 `PARTIAL_WAKE_LOCK`，实测**每天定时 14 小时录音仍可轻松两天一充**。
 - **隐私优先（原声绝不出手机）**：手机端直接内置 **Silero VAD + SenseVoice（离线中文/多语 ASR）+ 3D-Speaker Cam++（离线声纹识别）**，自动区分「我」与「对方」，只有提炼出的文字才按需发送给你自己配置的任意大模型（BYOK，甚至本地 Ollama）。
 - **极简零 Gradle 编译**：纯原生 Java + Android SDK 命令行工具链（`aapt2` / `d8` / `apksigner`），几秒钟即可从源码编出双端 APK（手表端 < 1 MB，手机端 ~11 MB）。
+
+---
+
+## 界面预览
+
+### 📱 手机端（手记时间线 · AI 记忆对话 · 离线模型与省电设置）
+<p align="center">
+  <img src="./docs/images/phone-showcase.png" alt="语忆手机端三核心界面展示" width="100%" />
+</p>
+
+### ⌚ 手表端（表盘 12 点常驻图标 · 深度省电主界面 · 7 天缓存与同步）
+<p align="center">
+  <img src="./docs/images/watch-showcase.png" alt="语忆手表端三屏展示" width="100%" />
+</p>
 
 ---
 
