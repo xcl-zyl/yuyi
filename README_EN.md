@@ -2,7 +2,7 @@
 
 [简体中文](./README.md) · [Sync protocol](./PROTOCOL.md) · [Third-party notices](./THIRD_PARTY_NOTICES.md)
 
-Record on an Android watch, then transcribe and replay the audio on an Android phone. Watch `v2.2.0` · Phone `v2.4.0`.
+Turn an Android smartwatch into a personal voice memory device: the watch records and buffers audio independently; the phone handles offline transcription, speaker matching, and timeline Q&A—no extra hardware required. Watch `v2.2.0` · Phone `v2.4.0`.
 
 I wanted to capture an idea or replay something someone said in a meeting without carrying another recorder. I already wore a watch, so I built Yuyi. The watch saves audio while the phone is away and can sync later. Once the offline model is installed, transcription runs on the phone without an internet connection or an API key.
 
