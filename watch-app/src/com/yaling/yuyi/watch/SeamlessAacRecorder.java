@@ -1,12 +1,16 @@
 package com.yaling.yuyi.watch;
 
+import android.content.Context;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
+import android.media.AudioRecordingConfiguration;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.media.MediaRecorder;
+import android.os.Build;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -39,20 +43,23 @@ public class SeamlessAacRecorder {
     private static final int CHANNEL_COUNT = 1;
     private static final int READ_SAMPLES = 4096; // 256ms per read at 16kHz
     private static final int FRAME_MS = (READ_SAMPLES * 1000) / SAMPLE_RATE; // 256ms
-    private static final int PRE_ROLL_FRAMES = 8; // ~2.05s pre-roll ring buffer
-    private static final int SILENCE_HANG_FRAMES = 58; // ~15s silence before sealing clip & sleeping encoder
-    private static final int SPEECH_CONFIRM_FRAMES = 3; // Require 3 consecutive speech frames (~768ms) to avoid tap/noise false triggers
-    private static final int DEEP_SLEEP_IDLE_FRAMES = 176; // ~45s of quiet -> release AudioRecord & WakeLock for true AP deep sleep!
-    private static final int SNIFF_WINDOW_FRAMES = 7; // ~1.8s brief mic sniff after waking from deep sleep
+    private static final int PRE_ROLL_FRAMES = 10; // ~2.56s pre-roll ring buffer
+    private static final int SILENCE_HANG_FRAMES = 78; // ~20s silence before sealing clip & sleeping encoder
+    private static final int DEEP_SLEEP_IDLE_FRAMES = 235; // ~60s of quiet -> release AudioRecord & WakeLock for true AP deep sleep
+    private static final int SNIFF_WINDOW_FRAMES = 11; // ~2.8s brief mic sniff after waking from deep sleep
+    private static final int SNIFF_EXTEND_FRAMES = 6; // +1.5s grace window if sniff heard candidate voice
     private static final int ZERO_PREEMPT_FRAMES = 14; // ~3.6s all-zero frames = mic preempted
+    private static final int SILENCE_CHECK_INTERVAL_FRAMES = 12; // ~3.0s AudioRecordingConfiguration check
 
     public interface Listener {
         void onChunkSealed(ChunkDb.ChunkItem chunk);
         void onMicWaitingChanged(boolean micWaiting);
+        void onMicSilencedChanged(boolean silenced);
         void onDeepSleepStateChanged(boolean sleeping);
         void onFatalError(String reason);
     }
 
+    private final AudioManager audioManager;
     private final File outputDir;
     private final Listener listener;
     private volatile boolean running = false;
@@ -60,6 +67,7 @@ public class SeamlessAacRecorder {
     private volatile int bitrate = 24000;
     private volatile long chunkDurationMs = 10 * 60 * 1000L;
     private volatile int powerMode = WatchPrefs.POWER_MODE_DEEP_SLEEP;
+    private volatile int sensitivity = WatchPrefs.SENSITIVITY_HIGH;
     private Thread workerThread;
 
     private final Object deepSleepLock = new Object();
@@ -71,8 +79,11 @@ public class SeamlessAacRecorder {
     private volatile int sealedCount = 0;
     private volatile float instantLevel = 0f;
     private volatile boolean lastMicWaiting = false;
+    private volatile boolean micSilenced = false;
+    private volatile boolean forceReopenMic = false;
 
-    public SeamlessAacRecorder(File outputDir, Listener listener) {
+    public SeamlessAacRecorder(Context ctx, File outputDir, Listener listener) {
+        this.audioManager = ctx != null ? (AudioManager) ctx.getApplicationContext().getSystemService(Context.AUDIO_SERVICE) : null;
         this.outputDir = outputDir;
         this.listener = listener;
         if (!outputDir.exists()) {
@@ -85,10 +96,12 @@ public class SeamlessAacRecorder {
     public void setMode(String mode) { this.currentMode = mode; }
     public long getSessionElapsedMs() { return running ? Math.max(0, System.currentTimeMillis() - sessionStartMs) : 0L; }
     public int getSealedCount() { return sealedCount; }
-    public float getInstantLevel() { return (running && !deepSleeping) ? instantLevel : 0f; }
+    public float getInstantLevel() { return (running && !deepSleeping && !micSilenced) ? instantLevel : 0f; }
     public boolean isVadPowerSave() { return powerMode > WatchPrefs.POWER_MODE_CONTINUOUS; }
     public int getPowerMode() { return powerMode; }
+    public int getSensitivity() { return sensitivity; }
     public boolean isDeepSleeping() { return running && deepSleeping; }
+    public boolean isMicSilenced() { return running && micSilenced; }
 
     public void setPowerMode(int mode) {
         this.powerMode = Math.max(0, Math.min(2, mode));
@@ -97,11 +110,25 @@ public class SeamlessAacRecorder {
         }
     }
 
+    public void setSensitivity(int level) {
+        this.sensitivity = Math.max(WatchPrefs.SENSITIVITY_NORMAL, Math.min(WatchPrefs.SENSITIVITY_MAX, level));
+    }
+
     public void setVadPowerSave(boolean enabled) {
         setPowerMode(enabled ? WatchPrefs.POWER_MODE_DEEP_SLEEP : WatchPrefs.POWER_MODE_CONTINUOUS);
     }
 
-    /** Wakes the recorder from deep-sleep pause for a brief 1.8s mic sniff (or full active listening). */
+    /** Forces a fresh AudioRecord reopen (used right after foreground FGS mic-type upgrade). */
+    public void requestMicReopen() {
+        forceReopenMic = true;
+        wakeFromDeepSleep(false);
+        Thread t = workerThread;
+        if (t != null) {
+            t.interrupt();
+        }
+    }
+
+    /** Wakes the recorder from deep-sleep pause for a brief ~2.8s mic sniff (or full active listening). */
     public void wakeFromDeepSleep(boolean sniffOnly) {
         synchronized (deepSleepLock) {
             if (!deepSleeping) return;
@@ -118,22 +145,26 @@ public class SeamlessAacRecorder {
         }
     }
 
-    public synchronized void start(String mode, int bitrateBps, int chunkMinutes, int pwrMode) {
+    public synchronized void start(String mode, int bitrateBps, int chunkMinutes, int pwrMode, int sensLevel) {
         if (running) {
             this.currentMode = mode;
             setPowerMode(pwrMode);
+            setSensitivity(sensLevel);
             return;
         }
         this.currentMode = mode;
         this.bitrate = bitrateBps;
         this.chunkDurationMs = Math.max(1, chunkMinutes) * 60L * 1000L;
         this.powerMode = Math.max(0, Math.min(2, pwrMode));
+        this.sensitivity = Math.max(WatchPrefs.SENSITIVITY_NORMAL, Math.min(WatchPrefs.SENSITIVITY_MAX, sensLevel));
         this.running = true;
         this.deepSleeping = false;
         this.wokeForSniff = false;
+        this.forceReopenMic = false;
         this.sessionStartMs = System.currentTimeMillis();
         this.sealedCount = 0;
         this.lastMicWaiting = false;
+        this.micSilenced = false;
         this.pendingMarkers.clear();
 
         workerThread = new Thread(this::runLoop, "YuyiSeamlessRec");
@@ -141,8 +172,13 @@ public class SeamlessAacRecorder {
         workerThread.start();
     }
 
+    public synchronized void start(String mode, int bitrateBps, int chunkMinutes, int pwrMode) {
+        start(mode, bitrateBps, chunkMinutes, pwrMode, this.sensitivity);
+    }
+
     public synchronized void stop() {
         running = false;
+        forceReopenMic = false;
         synchronized (deepSleepLock) {
             deepSleeping = false;
             deepSleepLock.notifyAll();
@@ -158,16 +194,19 @@ public class SeamlessAacRecorder {
         }
         instantLevel = 0f;
         updateMicWaiting(false);
+        updateMicSilenced(false);
     }
 
     private void runLoop() {
-        double noiseFloor = 95.0;
+        double noiseFloor = 65.0;
         int zeroBackoffStreak = 0;
         while (running) {
+            forceReopenMic = false;
             AudioRecord audioRecord = null;
             EncoderSession enc = null;
             boolean requestDeepSleep = false;
             boolean hitZeroPreempt = false;
+            boolean reopenRequested = false;
             boolean sniffMode = wokeForSniff;
             wokeForSniff = false;
 
@@ -182,28 +221,57 @@ public class SeamlessAacRecorder {
                 }
 
                 audioRecord.startRecording();
-                // Do NOT flip micWaiting to false until we actually receive non-zero PCM!
 
                 short[] pcmShort = new short[READ_SAMPLES];
                 byte[] pcmBytes = new byte[READ_SAMPLES * 2];
 
-                // Fixed zero-allocation pre-roll ring buffer (2.05s) for VAD power-save modes
+                // Fixed zero-allocation pre-roll ring buffer (~2.56s) for VAD power-save modes
                 byte[][] preRollRing = new byte[PRE_ROLL_FRAMES][READ_SAMPLES * 2];
                 int[] preRollLens = new int[PRE_ROLL_FRAMES];
                 int preRollHead = 0;
                 int preRollCount = 0;
 
+                int framesRead = 0;
                 int consecutiveZeroReads = 0;
                 int silentHangCounter = 0;
-                int consecutiveSpeechFrames = 0;
+                int recentSpeechMask = 0; // 5-frame sliding window (~1.28s)
                 int quietIdleFrames = 0;
                 int sniffFramesElapsed = 0;
+                int sniffLimit = SNIFF_WINDOW_FRAMES;
 
                 while (running) {
+                    if (forceReopenMic) {
+                        forceReopenMic = false;
+                        reopenRequested = true;
+                        Log.i(TAG, "Foreground upgrade requested -> reopening AudioRecord");
+                        break;
+                    }
+
                     int read = audioRecord.read(pcmShort, 0, pcmShort.length);
                     if (read <= 0) {
                         Log.w(TAG, "AudioRecord read error=" + read + ", recreating mic");
                         break;
+                    }
+                    framesRead++;
+
+                    // Detect Android 14 background mic silencing (isClientSilenced) early & periodically
+                    if (framesRead == 1 || (framesRead % SILENCE_CHECK_INTERVAL_FRAMES) == 0) {
+                        boolean silencedNow = checkIfClientSilenced(audioRecord);
+                        if (silencedNow) {
+                            instantLevel = 0f;
+                            updateMicSilenced(true);
+                            updateMicWaiting(true);
+                            if (enc != null) {
+                                enc.closeAndSeal();
+                                enc = null;
+                            }
+                            // Wait quietly instead of churning AudioRecord every 2 seconds
+                            sleepQuiet(2000L);
+                            continue;
+                        } else if (micSilenced) {
+                            updateMicSilenced(false);
+                            updateMicWaiting(false);
+                        }
                     }
 
                     double sumSq = 0.0;
@@ -226,6 +294,17 @@ public class SeamlessAacRecorder {
                         consecutiveZeroReads++;
                         if (consecutiveZeroReads >= ZERO_PREEMPT_FRAMES) {
                             instantLevel = 0f;
+                            boolean sysSilenced = checkIfClientSilenced(audioRecord);
+                            if (sysSilenced) {
+                                updateMicSilenced(true);
+                                updateMicWaiting(true);
+                                if (enc != null) {
+                                    enc.closeAndSeal();
+                                    enc = null;
+                                }
+                                sleepQuiet(2000L);
+                                continue;
+                            }
                             updateMicWaiting(true);
                             if (consecutiveZeroReads == ZERO_PREEMPT_FRAMES && zeroBackoffStreak == 0) {
                                 Log.w(TAG, "Mic appears preempted (all-zero PCM), sleeping encoder & backing off...");
@@ -241,6 +320,9 @@ public class SeamlessAacRecorder {
                             continue;
                         }
                     } else {
+                        if (micSilenced) {
+                            updateMicSilenced(false);
+                        }
                         if (lastMicWaiting || zeroBackoffStreak > 0) {
                             updateMicWaiting(false);
                         }
@@ -250,21 +332,21 @@ public class SeamlessAacRecorder {
 
                     double rms = Math.sqrt(sumSq / read);
                     double zcr = zeroCrossings / (double) read;
-                    float normNow = (float) Math.min(1.0, Math.sqrt(rms / 5500.0));
+                    float normNow = (float) Math.min(1.0, Math.sqrt(rms / 4500.0));
                     instantLevel = normNow;
 
-                    // Adaptive noise floor tracking (clamped so noisy rooms still trigger on clear speech)
+                    // Adaptive noise floor tracking (lowered for wrist distance & sleeve attenuation)
                     if (rms < noiseFloor) {
                         noiseFloor = noiseFloor * 0.72 + rms * 0.28;
-                    } else if (rms < noiseFloor * 1.45) {
+                    } else if (rms < noiseFloor * 1.40) {
                         noiseFloor = noiseFloor * 0.96 + rms * 0.04;
                     }
-                    if (noiseFloor < 55.0) noiseFloor = 55.0;
-                    if (noiseFloor > 420.0) noiseFloor = 420.0;
+                    if (noiseFloor < 35.0) noiseFloor = 35.0;
+                    if (noiseFloor > 260.0) noiseFloor = 260.0;
 
-                    // Stricter anti-false-trigger speech detection: energy threshold + human voice ZCR band
-                    double speechThresh = Math.min(760.0, Math.max(230.0, noiseFloor * 2.35 + 105.0));
-                    boolean voiceBand = (zcr >= 0.015 && zcr <= 0.38) || rms > (speechThresh * 2.0);
+                    double speechThresh = computeSpeechThreshold(noiseFloor, sensitivity);
+                    // Lowered ZCR floor (0.005) prevents filtering out sleeve-attenuated low-frequency voices
+                    boolean voiceBand = (zcr >= 0.005 && zcr <= 0.45) || rms > (speechThresh * 1.45);
                     boolean isSpeechNow = (rms >= speechThresh) && voiceBand;
                     int byteCount = read * 2;
                     int curPowerMode = powerMode;
@@ -277,17 +359,22 @@ public class SeamlessAacRecorder {
                             preRollHead = (preRollHead + 1) % PRE_ROLL_FRAMES;
                             if (preRollCount < PRE_ROLL_FRAMES) preRollCount++;
 
+                            recentSpeechMask = ((recentSpeechMask << 1) | (isSpeechNow ? 1 : 0)) & 0x1F;
+                            int recentHits = Integer.bitCount(recentSpeechMask);
                             if (isSpeechNow) {
-                                consecutiveSpeechFrames++;
                                 quietIdleFrames = 0;
+                                if (sniffMode && sniffLimit == SNIFF_WINDOW_FRAMES) {
+                                    // Heard candidate voice during sniff -> extend window to confirm speech
+                                    sniffLimit = SNIFF_WINDOW_FRAMES + SNIFF_EXTEND_FRAMES;
+                                }
                             } else {
-                                consecutiveSpeechFrames = 0;
                                 quietIdleFrames++;
                             }
 
-                            int neededFrames = sniffMode ? 2 : SPEECH_CONFIRM_FRAMES;
-                            if (consecutiveSpeechFrames >= neededFrames) {
-                                // Confirmed human speech -> flush 2s pre-roll & start AAC encoding
+                            boolean strongSingleHit = isSpeechNow && rms >= (speechThresh * 1.55);
+                            boolean triggerConfirmed = (recentHits >= 2) || strongSingleHit;
+                            if (triggerConfirmed) {
+                                // Confirmed human speech -> flush ~2.5s pre-roll & start AAC encoding
                                 sniffMode = false;
                                 long nowWall = System.currentTimeMillis();
                                 long startWall = nowWall - ((long) preRollCount * FRAME_MS);
@@ -295,23 +382,21 @@ public class SeamlessAacRecorder {
                                 int oldest = (preRollHead - preRollCount + PRE_ROLL_FRAMES) % PRE_ROLL_FRAMES;
                                 for (int k = 0; k < preRollCount; k++) {
                                     int idx = (oldest + k) % PRE_ROLL_FRAMES;
-                                    boolean wasSpeech = k >= (preRollCount - consecutiveSpeechFrames);
+                                    boolean wasSpeech = k >= (preRollCount - Math.max(1, recentHits));
                                     enc.feedPcm(preRollRing[idx], preRollLens[idx], wasSpeech ? rms : noiseFloor, wasSpeech);
                                 }
                                 preRollCount = 0;
-                                consecutiveSpeechFrames = 0;
+                                recentSpeechMask = 0;
                                 silentHangCounter = 0;
                                 quietIdleFrames = 0;
                             } else if (curPowerMode == WatchPrefs.POWER_MODE_DEEP_SLEEP) {
                                 if (sniffMode) {
                                     sniffFramesElapsed++;
-                                    if (sniffFramesElapsed >= SNIFF_WINDOW_FRAMES && consecutiveSpeechFrames == 0) {
-                                        // Still quiet during 1.8s sniff -> go straight back to AP deep sleep!
+                                    if (sniffFramesElapsed >= sniffLimit && recentHits == 0) {
                                         requestDeepSleep = true;
                                         break;
                                     }
                                 } else if (quietIdleFrames >= DEEP_SLEEP_IDLE_FRAMES) {
-                                    // 45s of continuous quiet -> release AudioRecord & WakeLock for true AP deep sleep!
                                     requestDeepSleep = true;
                                     break;
                                 }
@@ -324,11 +409,10 @@ public class SeamlessAacRecorder {
                             } else {
                                 silentHangCounter++;
                                 if (silentHangCounter >= SILENCE_HANG_FRAMES) {
-                                    // 15s of quiet -> seal compact speech clip & sleep MediaCodec!
                                     enc.closeAndSeal();
                                     enc = null;
                                     silentHangCounter = 0;
-                                    consecutiveSpeechFrames = 0;
+                                    recentSpeechMask = 0;
                                     preRollCount = 0;
                                     quietIdleFrames = 0;
                                 }
@@ -339,7 +423,7 @@ public class SeamlessAacRecorder {
                         if (enc == null) {
                             enc = new EncoderSession(bitrate, currentMode, System.currentTimeMillis());
                         }
-                        enc.feedPcm(pcmBytes, byteCount, rms, rms > 240.0);
+                        enc.feedPcm(pcmBytes, byteCount, rms, rms >= speechThresh);
                     }
                 }
 
@@ -353,7 +437,7 @@ public class SeamlessAacRecorder {
                     try { enc.closeAndSeal(); } catch (Throwable ignored) {}
                     enc = null;
                 }
-                if (running) {
+                if (running && !forceReopenMic) {
                     instantLevel = 0f;
                     updateMicWaiting(true);
                     sleepQuiet(2500);
@@ -365,6 +449,11 @@ public class SeamlessAacRecorder {
                 }
             }
 
+            if (running && reopenRequested) {
+                // Reopen immediately without sleep so newly-upgraded foreground mic takes effect right away
+                zeroBackoffStreak = 0;
+                continue;
+            }
             if (running && (requestDeepSleep || hitZeroPreempt) && powerMode == WatchPrefs.POWER_MODE_DEEP_SLEEP) {
                 if (hitZeroPreempt) zeroBackoffStreak++;
                 instantLevel = 0f;
@@ -391,6 +480,33 @@ public class SeamlessAacRecorder {
                 sleepQuiet(1000);
             }
         }
+    }
+
+    private static double computeSpeechThreshold(double noiseFloor, int sens) {
+        if (sens == WatchPrefs.SENSITIVITY_MAX) {
+            return Math.min(260.0, Math.max(75.0, noiseFloor * 1.35 + 24.0));
+        }
+        if (sens == WatchPrefs.SENSITIVITY_NORMAL) {
+            return Math.min(480.0, Math.max(155.0, noiseFloor * 1.85 + 60.0));
+        }
+        // Default: SENSITIVITY_HIGH (optimized for wrist wearing & winter sleeves)
+        return Math.min(360.0, Math.max(105.0, noiseFloor * 1.55 + 38.0));
+    }
+
+    private boolean checkIfClientSilenced(AudioRecord rec) {
+        if (Build.VERSION.SDK_INT < 29 || audioManager == null || rec == null) return false;
+        try {
+            int sessionId = rec.getAudioSessionId();
+            List<AudioRecordingConfiguration> configs = audioManager.getActiveRecordingConfigurations();
+            if (configs == null) return false;
+            for (AudioRecordingConfiguration cfg : configs) {
+                if (cfg.getClientAudioSessionId() == sessionId) {
+                    return cfg.isClientSilenced();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private final class EncoderSession {
@@ -584,10 +700,10 @@ public class SeamlessAacRecorder {
                 break;
             }
         }
-        // Drop brief transient non-speech noise clips (< ~1.3s active speech & no manual marker)
-        if (powerMode > WatchPrefs.POWER_MODE_CONTINUOUS && speechFrames < 5 && !hasMarker && peakRms < 520.0) {
+        // Drop only tiny non-speech clicks/bumps (< ~0.5s active speech & very low peak & no manual marker)
+        if (powerMode > WatchPrefs.POWER_MODE_CONTINUOUS && speechFrames < 2 && !hasMarker && peakRms < 140.0) {
             slot.file.delete();
-            Log.d(TAG, "Dropped transient non-speech noise clip: " + slot.chunkId + " (speechFrames=" + speechFrames + ")");
+            Log.d(TAG, "Dropped tiny non-speech glitch clip: " + slot.chunkId + " (speechFrames=" + speechFrames + ", peak=" + peakRms + ")");
             return;
         }
 
@@ -668,6 +784,16 @@ public class SeamlessAacRecorder {
             lastMicWaiting = waiting;
             if (listener != null) {
                 listener.onMicWaitingChanged(waiting);
+            }
+        }
+    }
+
+    private void updateMicSilenced(boolean silenced) {
+        if (micSilenced != silenced) {
+            micSilenced = silenced;
+            Log.w(TAG, "System mic silenced state changed -> " + silenced);
+            if (listener != null) {
+                listener.onMicSilencedChanged(silenced);
             }
         }
     }

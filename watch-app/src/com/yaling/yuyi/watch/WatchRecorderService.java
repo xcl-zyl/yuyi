@@ -28,8 +28,9 @@ import java.io.File;
 
 /**
  * Ultra-low-power Foreground Service for Xiaomi Watch 5 eSIM (v2.1):
- * - Eliminates Android 14 dataSync 6h FGS timeout completely (uses MICROPHONE while recording,
- *   CONNECTED_DEVICE while syncing, and exits cleanly when idle so AP enters MCU deep sleep!)
+ * - Eliminates Android 14 dataSync 6h FGS timeout completely (keeps an idle MICROPHONE|CONNECTED_DEVICE FGS shell
+ *   overnight when auto-schedule is enabled so Android 14 won't silence next-day capture, while releasing mic,
+ *   sniff alarms, and wake locks; exits cleanly when idle in manual-only mode)
  * - Eliminates 1,500x/day Notification & OngoingActivity rebuilds (deduplicated; uses native Chronometer)
  * - Eliminates 180,000x/day background IPC broadcasts (foreground MainActivity polls in-memory level)
  * - Eliminates 5-min blind Bluetooth scan storms (event-driven sync + Phone->Watch active pull + LAN TCP turbo)
@@ -49,10 +50,11 @@ public class WatchRecorderService extends Service {
     public static final String ACTION_SYNC_NOW = "com.yaling.yuyi.watch.SYNC_NOW";
     public static final String ACTION_ADD_MARKER = "com.yaling.yuyi.watch.ADD_MARKER";
     public static final String ACTION_CONFIG_CHANGED = "com.yaling.yuyi.watch.CONFIG_CHANGED";
+    public static final String ACTION_FOREGROUND_UPGRADE = "com.yaling.yuyi.watch.FOREGROUND_UPGRADE";
     public static final String ACTION_SNIFF_WAKE = "com.yaling.yuyi.watch.ACTION_SNIFF_WAKE";
 
     private static final int SNIFF_ALARM_REQ_CODE = 797509;
-    private static final long DEEP_SLEEP_SNIFF_INTERVAL_MS = 10_000L; // 10s true AP sleep -> 1.8s mic sniff (~85% AP sleep!)
+    private static final long DEEP_SLEEP_SNIFF_INTERVAL_MS = 10_000L; // 10s true AP sleep -> ~2.8s mic sniff
 
     public static final String BROADCAST_STATE = "com.yaling.yuyi.watch.BROADCAST_STATE";
 
@@ -83,6 +85,11 @@ public class WatchRecorderService extends Service {
         return svc != null && svc.micWaiting;
     }
 
+    public static boolean peekMicSilenced() {
+        WatchRecorderService svc = activeInstance;
+        return svc != null && svc.micSilenced;
+    }
+
     public static boolean peekSyncing() {
         WatchRecorderService svc = activeInstance;
         return svc != null && svc.syncManager != null && svc.syncManager.isSyncing();
@@ -101,6 +108,7 @@ public class WatchRecorderService extends Service {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private volatile boolean micWaiting = false;
+    private volatile boolean micSilenced = false;
     private volatile String syncStatusText = "就绪";
     private volatile boolean pausedForLowBattery = false;
     private long lastCleanupMs = 0L;
@@ -146,19 +154,25 @@ public class WatchRecorderService extends Service {
         ensureChannel();
 
         File audioDir = new File(getFilesDir(), "recordings");
-        recorder = new SeamlessAacRecorder(audioDir, new SeamlessAacRecorder.Listener() {
+        recorder = new SeamlessAacRecorder(this, audioDir, new SeamlessAacRecorder.Listener() {
             @Override
             public void onChunkSealed(ChunkDb.ChunkItem chunk) {
                 db.insertChunk(chunk);
                 broadcastState();
-                // Batched radio-friendly sync while recording (no BT/Wi-Fi wake storm on short clips!)
                 syncManager.triggerBatchSyncIfDue(recorder.isRunning(), recorder.getCurrentMode(), isCharging());
             }
 
             @Override
             public void onMicWaitingChanged(boolean waiting) {
                 micWaiting = waiting;
-                promoteForegroundIfChanged(recorder.isRunning(), buildStatusLine());
+                promoteForegroundIfChanged(recorder.isRunning(), buildStatusLine(), false);
+                broadcastState();
+            }
+
+            @Override
+            public void onMicSilencedChanged(boolean silenced) {
+                micSilenced = silenced;
+                promoteForegroundIfChanged(recorder.isRunning(), buildStatusLine(), false);
                 broadcastState();
             }
 
@@ -254,6 +268,18 @@ public class WatchRecorderService extends Service {
             return START_STICKY;
         }
 
+        if (ACTION_FOREGROUND_UPGRADE.equals(action)) {
+            boolean hadMicType = lastNotifHasMicType;
+            promoteForegroundIfChanged(recorder != null && recorder.isRunning(), buildStatusLine(), true);
+            if (recorder != null && recorder.isRunning() && (!hadMicType || recorder.isMicSilenced())) {
+                recorder.requestMicReopen();
+            }
+            evaluateDesiredState();
+            ScheduleEngine.scheduleNextAlarm(this, prefs);
+            broadcastState();
+            return START_STICKY;
+        }
+
         if (ACTION_START_MANUAL.equals(action)) {
             startManual();
         } else if (ACTION_STOP_MANUAL.equals(action)) {
@@ -266,6 +292,7 @@ public class WatchRecorderService extends Service {
             syncManager.triggerSyncAsync(recorder.isRunning(), recorder.getCurrentMode(), true);
         } else if (ACTION_CONFIG_CHANGED.equals(action)) {
             recorder.setPowerMode(prefs.getPowerMode());
+            recorder.setSensitivity(prefs.getMicSensitivity());
             evaluateDesiredState();
             syncManager.triggerSyncAsync(recorder.isRunning(), recorder.getCurrentMode(), true);
         } else {
@@ -364,7 +391,7 @@ public class WatchRecorderService extends Service {
         if (!wasRunning && wakeLock != null && !wakeLock.isHeld()) {
             try { wakeLock.acquire(); } catch (Throwable ignored) {}
         }
-        recorder.start(mode, prefs.getBitrate(), prefs.getChunkMinutes(), prefs.getPowerMode());
+        recorder.start(mode, prefs.getBitrate(), prefs.getChunkMinutes(), prefs.getPowerMode(), prefs.getMicSensitivity());
         if (!wasRunning) {
             syncManager.triggerSyncAsync(true, mode, true);
         }
@@ -375,6 +402,7 @@ public class WatchRecorderService extends Service {
         boolean wasRunning = recorder.isRunning();
         recorder.stop();
         micWaiting = false;
+        micSilenced = false;
         if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Throwable ignored) {}
         }
@@ -427,14 +455,30 @@ public class WatchRecorderService extends Service {
         mainHandler.postDelayed(idleSleepRunnable, 20_000L);
     }
 
+    /**
+     * When NOT recording:
+     * - If scheduled auto-recording is enabled, KEEP the foreground service alive with zero AudioRecord
+     *   and zero WakeLock so Android 14 preserves FOREGROUND_SERVICE_TYPE_MICROPHONE eligibility overnight
+     *   and next morning's alarm starts recording un-silenced!
+     * - Only stopSelf() when auto-recording is OFF and sync finished.
+     */
     private final Runnable idleSleepRunnable = () -> {
         if (recorder != null && recorder.isRunning()) return;
         if (syncManager != null && syncManager.isSyncing()) {
             scheduleIdleSleepCheck();
             return;
         }
-        Log.i(TAG, "Idle & sync finished -> stopping watch FGS cleanly for deep sleep (next alarm scheduled)");
         ScheduleEngine.scheduleNextAlarm(this, prefs);
+        if (prefs.isAutoEnabled()) {
+            cancelSniffAlarm();
+            if (wakeLock != null && wakeLock.isHeld()) {
+                try { wakeLock.release(); } catch (Throwable ignored) {}
+            }
+            promoteForegroundIfChanged(false, "定时待机中 · 到点自动开录", false);
+            Log.i(TAG, "Scheduled overnight standby -> mic & wakelock released, FGS kept alive to preserve MIC eligibility");
+            return;
+        }
+        Log.i(TAG, "Idle & auto OFF & sync finished -> stopping watch FGS cleanly");
         stopForeground(true);
         stopSelf();
     };
@@ -465,6 +509,7 @@ public class WatchRecorderService extends Service {
     private String buildStatusLineFor(boolean rec, String mode) {
         if (rec) {
             String tag = "auto".equals(mode) ? "定时录音中" : "手动录音中";
+            if (micSilenced) return "麦克风被系统静音 · 请点开语忆";
             if (micWaiting) return tag + " (等待麦克风)";
             int pm = prefs.getPowerMode();
             if (pm == WatchPrefs.POWER_MODE_DEEP_SLEEP) return tag + " · 深度省电";
@@ -472,43 +517,57 @@ public class WatchRecorderService extends Service {
             return tag;
         }
         if (pausedForLowBattery) return "低电量已暂停";
+        if (prefs != null && prefs.isAutoEnabled()) return "定时待机中 · 到点自动开录";
         return "语忆同步中";
     }
 
     private synchronized void promoteForegroundIfChanged(boolean useMicType, String statusText) {
-        boolean recordingNow = useMicType && hasMicPermission();
-        if (lastNotifInit && lastNotifRecording == recordingNow && statusText.equals(lastNotifText)) {
-            if (!recordingNow || lastNotifHasMicType) {
-                return; // Identical state -> zero NotificationManager / DisplayOffload wakeups!
+        promoteForegroundIfChanged(useMicType, statusText, false);
+    }
+
+    /**
+     * Decouples visual recording state (blue vs neutral icon + chronometer) from the Android 14
+     * FGS capability type (MICROPHONE kept alive whenever auto-schedule is enabled).
+     * Always uses one stable notification ID (NOTIF_ID_RECORDING) to avoid notification churn.
+     */
+    private synchronized void promoteForegroundIfChanged(boolean useMicType, String statusText, boolean forceUpgrade) {
+        boolean recordingVisual = useMicType && hasMicPermission();
+        boolean wantMicCapability = (recordingVisual || (prefs != null && prefs.isAutoEnabled())) && hasMicPermission();
+        if (!forceUpgrade && lastNotifInit && lastNotifRecording == recordingVisual && statusText.equals(lastNotifText)) {
+            if (!wantMicCapability || lastNotifHasMicType) {
+                return;
             }
         }
 
-        int targetId = recordingNow ? NOTIF_ID_RECORDING : NOTIF_ID_IDLE;
-        int staleId = recordingNow ? NOTIF_ID_IDLE : NOTIF_ID_RECORDING;
-        Notification notif = buildNotification(targetId, statusText, recordingNow);
+        int targetId = NOTIF_ID_RECORDING;
+        Notification notif = buildNotification(targetId, statusText, recordingVisual && !micSilenced);
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 int type;
-                if (recordingNow) {
+                if (wantMicCapability) {
                     type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+                    if (hasBtConnectPermission()) {
+                        type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+                    }
                 } else if (hasBtConnectPermission()) {
                     type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
                 } else {
                     type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
                 }
                 startForeground(targetId, notif, type);
-                lastNotifHasMicType = (type == ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                lastNotifHasMicType = (type & ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) != 0;
             } else if (Build.VERSION.SDK_INT >= 30) {
-                startForeground(targetId, notif, recordingNow
+                int type = wantMicCapability
                         ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                        : ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-                lastNotifHasMicType = recordingNow;
+                        : ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+                startForeground(targetId, notif, type);
+                lastNotifHasMicType = wantMicCapability;
             } else {
                 startForeground(targetId, notif);
-                lastNotifHasMicType = recordingNow;
+                lastNotifHasMicType = wantMicCapability;
             }
             lastNotifInit = true;
-            lastNotifRecording = recordingNow;
+            lastNotifRecording = recordingVisual;
             lastNotifText = statusText;
         } catch (Throwable e) {
             Log.w(TAG, "promoteForeground fallback (bg mic restriction): " + e.getMessage());
@@ -519,7 +578,7 @@ public class WatchRecorderService extends Service {
                     startForeground(targetId, notif);
                 }
                 lastNotifInit = true;
-                lastNotifRecording = recordingNow;
+                lastNotifRecording = recordingVisual;
                 lastNotifHasMicType = false;
                 lastNotifText = statusText;
             } catch (Throwable ignored) {
@@ -529,7 +588,7 @@ public class WatchRecorderService extends Service {
         try {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) {
-                nm.cancel(staleId);
+                nm.cancel(NOTIF_ID_IDLE);
                 nm.cancel(LEGACY_NOTIF_1);
                 nm.cancel(LEGACY_NOTIF_2);
             }
@@ -633,6 +692,7 @@ public class WatchRecorderService extends Service {
         i.putExtra("sealed_count", recorder != null ? recorder.getSealedCount() : 0);
         i.putExtra("level", recorder != null ? recorder.getInstantLevel() : 0f);
         i.putExtra("mic_waiting", micWaiting);
+        i.putExtra("mic_silenced", micSilenced);
         i.putExtra("low_batt_paused", pausedForLowBattery);
         i.putExtra("syncing", syncManager != null && syncManager.isSyncing());
         i.putExtra("sync_text", syncStatusText);

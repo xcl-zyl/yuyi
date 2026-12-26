@@ -97,6 +97,7 @@ public class MainActivity extends Activity {
     private TextView btnSyncNow;
     private TextView tvBitrateVal;
     private TextView tvVadVal;
+    private TextView tvSensVal;
     private TextView tvBattVal;
 
     // Live runtime state
@@ -104,6 +105,7 @@ public class MainActivity extends Activity {
     private String recordMode = "idle";
     private long elapsedMs = 0L;
     private boolean micWaiting = false;
+    private boolean micSilenced = false;
     private boolean syncing = false;
     private String syncText = "";
     private boolean wasRecordingUi = false;
@@ -115,6 +117,7 @@ public class MainActivity extends Activity {
             recordMode = intent.getStringExtra("mode");
             elapsedMs = intent.getLongExtra("elapsed_ms", 0L);
             micWaiting = intent.getBooleanExtra("mic_waiting", false);
+            micSilenced = intent.getBooleanExtra("mic_silenced", false);
             syncing = intent.getBooleanExtra("syncing", false);
             String st = intent.getStringExtra("sync_text");
             if (st != null && !st.isEmpty()) syncText = st;
@@ -132,6 +135,7 @@ public class MainActivity extends Activity {
                 recordMode = WatchRecorderService.peekMode();
                 elapsedMs = WatchRecorderService.peekElapsedMs();
                 micWaiting = WatchRecorderService.peekMicWaiting();
+                micSilenced = WatchRecorderService.peekMicSilenced();
                 if (!wasRecordingUi) {
                     liveWaveform.reset();
                     refreshUi();
@@ -173,6 +177,12 @@ public class MainActivity extends Activity {
             ScheduleEngine.scheduleNextAlarm(this, prefs);
         }
         syncSnapshotFromService();
+        // While foreground (TOP), opportunistically upgrade FGS to MICROPHONE & reopen silenced mic
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                && (prefs.isAutoEnabled() || prefs.isManualActive()
+                || WatchRecorderService.peekIsRecording() || WatchRecorderService.peekMicSilenced())) {
+            WatchRecorderService.sendAction(this, WatchRecorderService.ACTION_FOREGROUND_UPGRADE);
+        }
         refreshUi();
     }
 
@@ -186,6 +196,12 @@ public class MainActivity extends Activity {
             registerReceiver(stateReceiver, f);
         }
         syncSnapshotFromService();
+        // While foreground (TOP), opportunistically upgrade FGS to MICROPHONE & reopen silenced mic
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                && (prefs.isAutoEnabled() || prefs.isManualActive()
+                || WatchRecorderService.peekIsRecording() || WatchRecorderService.peekMicSilenced())) {
+            WatchRecorderService.sendAction(this, WatchRecorderService.ACTION_FOREGROUND_UPGRADE);
+        }
         refreshUi();
         uiHandler.removeCallbacks(liveTicker);
         uiHandler.post(liveTicker);
@@ -206,6 +222,7 @@ public class MainActivity extends Activity {
         recordMode = WatchRecorderService.peekMode();
         elapsedMs = WatchRecorderService.peekElapsedMs();
         micWaiting = WatchRecorderService.peekMicWaiting();
+        micSilenced = WatchRecorderService.peekMicSilenced();
         syncing = WatchRecorderService.peekSyncing();
         String st = WatchRecorderService.peekSyncText();
         if (st != null && !st.isEmpty()) syncText = st;
@@ -653,12 +670,36 @@ public class MainActivity extends Activity {
                     : (cur == WatchPrefs.POWER_MODE_SMART_VAD ? WatchPrefs.POWER_MODE_CONTINUOUS : WatchPrefs.POWER_MODE_DEEP_SLEEP);
             prefs.setPowerMode(next);
             WatchRecorderService.sendAction(this, WatchRecorderService.ACTION_CONFIG_CHANGED);
-            String tip = next == WatchPrefs.POWER_MODE_DEEP_SLEEP ? "深度省电：安静45秒关麦深睡"
-                    : (next == WatchPrefs.POWER_MODE_SMART_VAD ? "语音省电：静音停编码·0漏首字" : "连续录制：全时录音");
+            String tip = next == WatchPrefs.POWER_MODE_DEEP_SLEEP ? "深度省电：安静60秒关麦深睡"
+                    : (next == WatchPrefs.POWER_MODE_SMART_VAD ? "语音省电：静音停编码·不漏首字" : "连续录制：全时录音");
             Toast.makeText(this, tip, Toast.LENGTH_SHORT).show();
             refreshUi();
         });
         cfgCard.addView(vadRow);
+
+        View sepSens = new View(this);
+        sepSens.setBackgroundColor(0x1EFFFFFF);
+        sepSens.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2)));
+        cfgCard.addView(sepSens);
+
+        LinearLayout sensRow = makeSettingRow("拾音灵敏度");
+        tvSensVal = new TextView(this);
+        tvSensVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tvSensVal.setTypeface(Typeface.DEFAULT_BOLD);
+        sensRow.addView(tvSensVal);
+        sensRow.setOnClickListener(v -> {
+            vibrateTick();
+            int cur = prefs.getMicSensitivity();
+            int next = (cur == WatchPrefs.SENSITIVITY_HIGH) ? WatchPrefs.SENSITIVITY_MAX
+                    : (cur == WatchPrefs.SENSITIVITY_MAX ? WatchPrefs.SENSITIVITY_NORMAL : WatchPrefs.SENSITIVITY_HIGH);
+            prefs.setMicSensitivity(next);
+            WatchRecorderService.sendAction(this, WatchRecorderService.ACTION_CONFIG_CHANGED);
+            String tip = next == WatchPrefs.SENSITIVITY_MAX ? "极高：轻声/远距也能触发"
+                    : (next == WatchPrefs.SENSITIVITY_HIGH ? "高灵敏：适配手腕与袖口遮挡" : "标准：适合较吵环境");
+            Toast.makeText(this, tip, Toast.LENGTH_SHORT).show();
+            refreshUi();
+        });
+        cfgCard.addView(sensRow);
 
         View sep = new View(this);
         sep.setBackgroundColor(0x1EFFFFFF);
@@ -768,6 +809,10 @@ public class MainActivity extends Activity {
                 tvTopState.setText("⚑ 已记录重点标记");
                 tvTopState.setTextColor(Color.BLACK);
                 badge.setColor(WatchAppleViews.COLOR_APPLE_ORANGE);
+            } else if (micSilenced) {
+                tvTopState.setText("⚠ 系统静音·自动恢复中");
+                tvTopState.setTextColor(WatchAppleViews.COLOR_APPLE_ORANGE);
+                badge.setColor(0x33FF9F0A);
             } else if (micWaiting) {
                 tvTopState.setText("等待麦克风恢复…");
                 tvTopState.setTextColor(WatchAppleViews.COLOR_APPLE_ORANGE);
@@ -858,6 +903,18 @@ public class MainActivity extends Activity {
         } else {
             tvVadVal.setText("全程录");
             tvVadVal.setTextColor(WatchAppleViews.COLOR_APPLE_ORANGE);
+        }
+
+        int sens = prefs.getMicSensitivity();
+        if (sens == WatchPrefs.SENSITIVITY_MAX) {
+            tvSensVal.setText("极高");
+            tvSensVal.setTextColor(WatchAppleViews.COLOR_APPLE_ORANGE);
+        } else if (sens == WatchPrefs.SENSITIVITY_NORMAL) {
+            tvSensVal.setText("标准");
+            tvSensVal.setTextColor(WatchAppleViews.COLOR_APPLE_BLUE);
+        } else {
+            tvSensVal.setText("高灵敏 ✓");
+            tvSensVal.setTextColor(WatchAppleViews.COLOR_APPLE_GREEN);
         }
 
         boolean battOk = false;

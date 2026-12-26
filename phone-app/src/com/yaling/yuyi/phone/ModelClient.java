@@ -211,7 +211,7 @@ public final class ModelClient {
     public static String analyzeAudioMultimodalBytes(
             PhonePrefs.ModelConfig cfg, byte[] audioBytes, String openAiFormat, String mimeType, String prompt) throws Exception {
         if (!cfg.isReady()) {
-            throw new IllegalStateException("请先在设置中配置多模态直传音频模型（如火山方舟 doubao-seed-2.1-lite 或 Gemini 2.5 Flash）");
+            throw new IllegalStateException("请先在「设置」中配置多模态音频模型与 API Key");
         }
         String b64 = Base64.encodeToString(audioBytes, Base64.NO_WRAP);
 
@@ -545,20 +545,6 @@ public final class ModelClient {
 
     // --- 5. Fetch Remote Model List ---
     public static List<String> fetchModels(PhonePrefs.ModelConfig cfg) throws Exception {
-        // Volcengine Ark Agent Plan doesn't always expose /models; return verified built-in catalog directly
-        if (isArkEndpoint(cfg)) {
-            List<String> arkList = new ArrayList<>();
-            arkList.add("deepseek-v4-pro");
-            arkList.add("deepseek-v4.1-flash");
-            arkList.add("doubao-seed-2.1-lite");
-            arkList.add("doubao-seed-2.1-pro");
-            arkList.add("doubao-seed-evolving");
-            arkList.add("kimi-k3.1-pro");
-            arkList.add("glm-5.4");
-            arkList.add("glm-5.3-flash");
-            arkList.add("ark-code-latest");
-            return arkList;
-        }
         List<String> out = new ArrayList<>();
         String base = trimSlash(cfg.baseUrl);
         if (PhonePrefs.PROTO_GEMINI.equals(cfg.protocol)) {

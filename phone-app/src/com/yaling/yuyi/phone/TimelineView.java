@@ -633,7 +633,7 @@ public class TimelineView extends LinearLayout {
             if (chunks.isEmpty()) {
                 desc.setText("在手表端开启手动或定时自动录音，连着蓝牙即会自动同步到这里，并生成 24 小时忙碌节律图与 AI 时间线。");
             } else {
-                desc.setText("上方 24h 节律图已自动绘制完成。点击下方按钮即可使用内置离线转写或预配大模型整理今日时间线。");
+                desc.setText("上方 24h 节律图已自动绘制完成。点击下方按钮即可使用内置离线转写或自定义大模型整理今日时间线。");
             }
             desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             desc.setTextColor(theme.labelSecondary);
@@ -1401,6 +1401,7 @@ public class TimelineView extends LinearLayout {
 
     private String statusLabel(String st) {
         if ("done".equals(st)) return "已分析";
+        if ("transcribed".equals(st)) return "已离线转写";
         if ("processing".equals(st)) return "分析中";
         if ("silent".equals(st)) return "静音跳过";
         if ("error".equals(st)) return "需重试";
@@ -1409,6 +1410,7 @@ public class TimelineView extends LinearLayout {
 
     private int statusBg(String st) {
         if ("done".equals(st)) return theme.greenSoftBg;
+        if ("transcribed".equals(st)) return theme.blueSoftBg;
         if ("processing".equals(st)) return theme.blueSoftBg;
         if ("error".equals(st)) return theme.redSoftBg;
         return theme.fillTertiary;
@@ -1416,6 +1418,7 @@ public class TimelineView extends LinearLayout {
 
     private int statusFg(String st) {
         if ("done".equals(st)) return theme.green;
+        if ("transcribed".equals(st)) return theme.blue;
         if ("processing".equals(st)) return theme.blue;
         if ("error".equals(st)) return theme.red;
         return theme.labelSecondary;

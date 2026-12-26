@@ -11,6 +11,8 @@
 *.jks
 *.p12
 yuyi_seed_config.json
+**/local-seed.json
+**/local-models/
 local.properties
 .env
 

@@ -9,6 +9,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -40,8 +41,8 @@ public class PhonePrefs {
     public static final String PROTO_ANTHROPIC = "anthropic";
 
     public static final String DEFAULT_ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3";
-    public static final String DEFAULT_TEXT_MODEL = "deepseek-chat";
-    public static final String DEFAULT_MULTIMODAL_MODEL = "gemini-2.5-flash";
+    public static final String DEFAULT_TEXT_MODEL = "";
+    public static final String DEFAULT_MULTIMODAL_MODEL = "";
 
     public static final class ModelConfig {
         public String protocol; // openai | gemini | anthropic
@@ -171,8 +172,10 @@ public class PhonePrefs {
     }
 
     /**
-     * Securely ingests a one-time provisioning JSON (e.g. pushed by the user's Mac during setup)
-     * into private SharedPreferences and immediately deletes the seed file.
+     * Securely ingests a one-time provisioning JSON (e.g. pushed by the user's Mac during setup
+     * or optionally bundled at build time) into private SharedPreferences.
+     * External/internal drop-in seed files are immediately deleted upon consumption.
+     * Bundled assets/yuyi_seed_config.json is applied at most once when an_api_key is empty.
      */
     private void consumeSeedConfigIfPresent(Context app) {
         File extDir = app.getExternalFilesDir(null);
@@ -188,29 +191,7 @@ public class PhonePrefs {
                 if (n > 0) {
                     JSONObject obj = new JSONObject(new String(buf, 0, n, StandardCharsets.UTF_8));
                     SharedPreferences.Editor ed = sp.edit();
-                    if (obj.has("analysis_mode")) ed.putString("analysis_mode", obj.optString("analysis_mode", ANALYSIS_MODE_ASR_LLM));
-                    if (obj.has("asr_engine")) ed.putString("asr_engine", obj.optString("asr_engine", ASR_ENGINE_LOCAL));
-
-                    if (obj.has("asr_base_url")) ed.putString("asr_base_url", obj.optString("asr_base_url", DEFAULT_ARK_BASE_URL).trim());
-                    if (obj.has("asr_api_key")) ed.putString("asr_api_key", obj.optString("asr_api_key", "").trim());
-                    if (obj.has("asr_model")) ed.putString("asr_model", obj.optString("asr_model", DEFAULT_MULTIMODAL_MODEL).trim());
-
-                    if (obj.has("text_proto")) ed.putString("an_proto", obj.optString("text_proto", PROTO_OPENAI).trim());
-                    if (obj.has("text_base_url")) ed.putString("an_base_url", obj.optString("text_base_url", DEFAULT_ARK_BASE_URL).trim());
-                    if (obj.has("text_api_key")) ed.putString("an_api_key", obj.optString("text_api_key", "").trim());
-                    if (obj.has("text_model")) ed.putString("an_model", obj.optString("text_model", DEFAULT_TEXT_MODEL).trim());
-
-                    if (obj.has("mm_proto")) ed.putString("mm_proto", obj.optString("mm_proto", PROTO_OPENAI).trim());
-                    if (obj.has("mm_base_url")) ed.putString("mm_base_url", obj.optString("mm_base_url", DEFAULT_ARK_BASE_URL).trim());
-                    if (obj.has("mm_api_key")) ed.putString("mm_api_key", obj.optString("mm_api_key", "").trim());
-                    if (obj.has("mm_model")) ed.putString("mm_model", obj.optString("mm_model", DEFAULT_MULTIMODAL_MODEL).trim());
-
-                    if (obj.has("chat_share_analyzer")) ed.putBoolean("chat_share_analyzer", obj.optBoolean("chat_share_analyzer", true));
-                    if (obj.has("chat_proto")) ed.putString("chat_proto", obj.optString("chat_proto", PROTO_OPENAI).trim());
-                    if (obj.has("chat_base_url")) ed.putString("chat_base_url", obj.optString("chat_base_url", DEFAULT_ARK_BASE_URL).trim());
-                    if (obj.has("chat_api_key")) ed.putString("chat_api_key", obj.optString("chat_api_key", "").trim());
-                    if (obj.has("chat_model")) ed.putString("chat_model", obj.optString("chat_model", DEFAULT_TEXT_MODEL).trim());
-
+                    applySeedJson(obj, ed);
                     ed.apply();
                     Log.i(TAG, "Consumed one-time yuyi_seed_config.json into private prefs");
                 }
@@ -221,6 +202,56 @@ public class PhonePrefs {
                 f.delete();
             }
         }
+
+        if (!sp.getBoolean("bundled_seed_v1", false) && sp.getString("an_api_key", "").isEmpty()) {
+            try (InputStream is = app.getAssets().open("yuyi_seed_config.json")) {
+                byte[] buf = new byte[65536];
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                int n;
+                while ((n = is.read(buf)) > 0 && bos.size() < 65536) {
+                    bos.write(buf, 0, n);
+                }
+                if (bos.size() > 0) {
+                    JSONObject obj = new JSONObject(bos.toString("UTF-8"));
+                    SharedPreferences.Editor ed = sp.edit();
+                    applySeedJson(obj, ed);
+                    ed.putBoolean("bundled_seed_v1", true);
+                    ed.apply();
+                    Log.i(TAG, "Applied bundled yuyi_seed_config.json once into private prefs");
+                }
+            } catch (java.io.FileNotFoundException ignored) {
+                // Normal for open-source builds without a bundled seed asset
+            } catch (Throwable e) {
+                Log.w(TAG, "Failed to read bundled seed config: " + e.getMessage());
+            }
+        }
+    }
+
+    private void applySeedJson(JSONObject obj, SharedPreferences.Editor ed) {
+        if (obj.has("analysis_mode")) ed.putString("analysis_mode", obj.optString("analysis_mode", ANALYSIS_MODE_ASR_LLM));
+        if (obj.has("asr_engine")) ed.putString("asr_engine", obj.optString("asr_engine", ASR_ENGINE_LOCAL));
+        if (obj.has("auto_local_asr")) ed.putBoolean("auto_local_asr", obj.optBoolean("auto_local_asr", true));
+        if (obj.has("auto_cloud_analyze")) ed.putBoolean("auto_cloud_analyze", obj.optBoolean("auto_cloud_analyze", false));
+
+        if (obj.has("asr_base_url")) ed.putString("asr_base_url", obj.optString("asr_base_url", "").trim());
+        if (obj.has("asr_api_key")) ed.putString("asr_api_key", obj.optString("asr_api_key", "").trim());
+        if (obj.has("asr_model")) ed.putString("asr_model", obj.optString("asr_model", "").trim());
+
+        if (obj.has("text_proto")) ed.putString("an_proto", obj.optString("text_proto", PROTO_OPENAI).trim());
+        if (obj.has("text_base_url")) ed.putString("an_base_url", obj.optString("text_base_url", "").trim());
+        if (obj.has("text_api_key")) ed.putString("an_api_key", obj.optString("text_api_key", "").trim());
+        if (obj.has("text_model")) ed.putString("an_model", obj.optString("text_model", "").trim());
+
+        if (obj.has("mm_proto")) ed.putString("mm_proto", obj.optString("mm_proto", PROTO_OPENAI).trim());
+        if (obj.has("mm_base_url")) ed.putString("mm_base_url", obj.optString("mm_base_url", "").trim());
+        if (obj.has("mm_api_key")) ed.putString("mm_api_key", obj.optString("mm_api_key", "").trim());
+        if (obj.has("mm_model")) ed.putString("mm_model", obj.optString("mm_model", "").trim());
+
+        if (obj.has("chat_share_analyzer")) ed.putBoolean("chat_share_analyzer", obj.optBoolean("chat_share_analyzer", true));
+        if (obj.has("chat_proto")) ed.putString("chat_proto", obj.optString("chat_proto", PROTO_OPENAI).trim());
+        if (obj.has("chat_base_url")) ed.putString("chat_base_url", obj.optString("chat_base_url", "").trim());
+        if (obj.has("chat_api_key")) ed.putString("chat_api_key", obj.optString("chat_api_key", "").trim());
+        if (obj.has("chat_model")) ed.putString("chat_model", obj.optString("chat_model", "").trim());
     }
 
     // --- Theme Mode ("system" | "light" | "dark") ---
@@ -257,12 +288,29 @@ public class PhonePrefs {
         return ASR_ENGINE_LOCAL.equals(getAsrEngine());
     }
 
+    public boolean isAutoLocalAsrEnabled() {
+        return sp.getBoolean("auto_local_asr", true);
+    }
+
+    public void setAutoLocalAsrEnabled(boolean enabled) {
+        sp.edit().putBoolean("auto_local_asr", enabled).apply();
+    }
+
+    public boolean isAutoCloudAnalyzeEnabled() {
+        return sp.getBoolean("auto_cloud_analyze", false);
+    }
+
+    public void setAutoCloudAnalyzeEnabled(boolean enabled) {
+        sp.edit().putBoolean("auto_cloud_analyze", enabled).apply();
+    }
+
     public boolean isAutoAnalyzeEnabled() {
-        return sp.getBoolean("auto_analyze", true);
+        return isAutoLocalAsrEnabled() || isAutoCloudAnalyzeEnabled();
     }
 
     public void setAutoAnalyzeEnabled(boolean enabled) {
-        sp.edit().putBoolean("auto_analyze", enabled).apply();
+        setAutoLocalAsrEnabled(enabled);
+        setAutoCloudAnalyzeEnabled(enabled);
     }
 
     public boolean isSkipSilentChunks() {
@@ -290,19 +338,15 @@ public class PhonePrefs {
         sp.edit().putFloat("speaker_id_threshold", Math.max(0.30f, Math.min(0.68f, threshold))).apply();
     }
 
-    // --- Cloud ASR Config (only required when asr_engine == cloud) ---
+    // --- Cloud ASR Config (only required when asr_engine == cloud; independent API key) ---
     public ModelConfig getAsrConfig() {
         String key = sp.getString("asr_api_key", "");
-        String base = sp.getString("asr_base_url", DEFAULT_ARK_BASE_URL);
-        // If user selected Ark cloud ASR and didn't re-enter key, reuse Text Analyzer key automatically
-        if ((key == null || key.trim().isEmpty()) && base != null && base.contains("ark.cn-beijing.volces.com")) {
-            key = sp.getString("an_api_key", "");
-        }
+        String base = sp.getString("asr_base_url", "");
         return new ModelConfig(
                 PROTO_OPENAI,
                 base,
                 key,
-                sp.getString("asr_model", DEFAULT_MULTIMODAL_MODEL)
+                sp.getString("asr_model", "")
         );
     }
 
@@ -318,9 +362,9 @@ public class PhonePrefs {
     public ModelConfig getTextAnalyzerConfig() {
         return new ModelConfig(
                 sp.getString("an_proto", PROTO_OPENAI),
-                sp.getString("an_base_url", DEFAULT_ARK_BASE_URL),
+                sp.getString("an_base_url", ""),
                 sp.getString("an_api_key", ""),
-                sp.getString("an_model", DEFAULT_TEXT_MODEL)
+                sp.getString("an_model", "")
         );
     }
 
@@ -333,18 +377,15 @@ public class PhonePrefs {
                 .apply();
     }
 
-    // --- Dedicated Multimodal Audio-Direct LLM Config (Mode 2: Direct Audio Upload) ---
+    // --- Dedicated Multimodal Audio-Direct LLM Config (Mode 2: Direct Audio Upload; independent API key) ---
     public ModelConfig getMultimodalConfig() {
         String key = sp.getString("mm_api_key", "");
-        String base = sp.getString("mm_base_url", DEFAULT_ARK_BASE_URL);
-        if ((key == null || key.trim().isEmpty()) && base != null && base.contains("ark.cn-beijing.volces.com")) {
-            key = sp.getString("an_api_key", "");
-        }
+        String base = sp.getString("mm_base_url", "");
         return new ModelConfig(
                 sp.getString("mm_proto", PROTO_OPENAI),
                 base,
                 key,
-                sp.getString("mm_model", DEFAULT_MULTIMODAL_MODEL)
+                sp.getString("mm_model", "")
         );
     }
 
@@ -382,15 +423,13 @@ public class PhonePrefs {
 
     public ModelConfig getChatConfig() {
         if (isChatSharingAnalyzer()) {
-            ModelConfig txt = getTextAnalyzerConfig();
-            if (txt.isReady()) return txt;
-            return getMultimodalConfig();
+            return getTextAnalyzerConfig();
         }
         return new ModelConfig(
                 sp.getString("chat_proto", PROTO_OPENAI),
-                sp.getString("chat_base_url", DEFAULT_ARK_BASE_URL),
+                sp.getString("chat_base_url", ""),
                 sp.getString("chat_api_key", ""),
-                sp.getString("chat_model", DEFAULT_TEXT_MODEL)
+                sp.getString("chat_model", "")
         );
     }
 

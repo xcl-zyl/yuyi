@@ -230,39 +230,122 @@ public class YuyiDb extends SQLiteOpenHelper {
 
     // --- Audio Chunks ---
     public synchronized boolean hasCompletedChunk(String chunkId, String expectedSha) {
+        return hasCompletedChunk(chunkId, expectedSha, -1L);
+    }
+
+    /**
+     * Strict completion check: requires valid chunkId, valid 64-hex SHA-256,
+     * existing on-disk file matching expectedSize (if >0), and matching on-disk SHA-256.
+     * Backfills legacy blank DB sha256 when the on-disk file already matches.
+     */
+    public synchronized boolean hasCompletedChunk(String chunkId, String expectedSha, long expectedSize) {
+        if (!YuyiProtocol.isValidChunkId(chunkId) || !YuyiProtocol.isValidSha256Hex(expectedSha)) {
+            return false;
+        }
         try (Cursor c = getReadableDatabase().query(
-                "audio_chunks", new String[]{"sha256", "file_path"}, "chunk_id = ?",
+                "audio_chunks", new String[]{"sha256", "file_path", "size_bytes"}, "chunk_id = ?",
                 new String[]{chunkId}, null, null, null)) {
             if (c.moveToFirst()) {
-                String sha = c.getString(0);
+                String dbSha = c.getString(0);
                 String path = c.getString(1);
-                return expectedSha != null && expectedSha.equalsIgnoreCase(sha) && new java.io.File(path).exists();
+                long dbSize = c.getLong(2);
+                if (path == null || path.isEmpty()) return false;
+                java.io.File f = new java.io.File(path);
+                if (!f.isFile() || f.length() <= 0) return false;
+                if (expectedSize > 0 && f.length() != expectedSize) return false;
+                if (YuyiProtocol.isValidSha256Hex(dbSha) && !expectedSha.equalsIgnoreCase(dbSha)) {
+                    return false;
+                }
+                String diskSha;
+                try {
+                    diskSha = YuyiProtocol.sha256File(f);
+                } catch (Throwable e) {
+                    return false;
+                }
+                if (!expectedSha.equalsIgnoreCase(diskSha)) return false;
+
+                long finalSize = expectedSize > 0 ? expectedSize : f.length();
+                if (!YuyiProtocol.isValidSha256Hex(dbSha) || dbSize != finalSize) {
+                    try {
+                        ContentValues cv = new ContentValues();
+                        cv.put("sha256", expectedSha.toLowerCase(java.util.Locale.US));
+                        cv.put("size_bytes", finalSize);
+                        getWritableDatabase().update("audio_chunks", cv, "chunk_id = ?", new String[]{chunkId});
+                    } catch (Throwable e) {
+                        Log.w(TAG, "Legacy sha256 backfill warn for " + chunkId + ": " + e.getMessage());
+                    }
+                }
+                return true;
             }
         }
         return false;
     }
 
-    public synchronized void upsertChunk(AudioChunk ch) {
-        ContentValues cv = new ContentValues();
-        cv.put("chunk_id", ch.chunkId);
-        cv.put("date_key", ch.dateKey);
-        cv.put("start_ms", ch.startMs);
-        cv.put("end_ms", ch.endMs);
-        cv.put("duration_ms", ch.durationMs);
-        cv.put("file_path", ch.filePath);
-        cv.put("size_bytes", ch.sizeBytes);
-        cv.put("sha256", ch.sha256);
-        cv.put("mode", ch.mode);
-        cv.put("bitrate", ch.bitrate);
-        cv.put("avg_rms", ch.avgRms);
-        cv.put("peak_rms", ch.peakRms);
-        cv.put("speech_sec", ch.speechSec);
-        cv.put("markers_json", ch.markersJson == null ? "[]" : ch.markersJson);
-        cv.put("analysis_status", ch.analysisStatus == null ? "pending" : ch.analysisStatus);
-        cv.put("analysis_error", ch.analysisError == null ? "" : ch.analysisError);
-        cv.put("full_transcript", ch.fullTranscript == null ? "" : ch.fullTranscript);
-        cv.put("received_at", ch.receivedAt > 0 ? ch.receivedAt : System.currentTimeMillis());
-        getWritableDatabase().insertWithOnConflict("audio_chunks", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+    /**
+     * Idempotent transactional persistence:
+     * - If chunk_id does not exist: inserts cleanly and returns true ONLY on DB commit success.
+     * - If chunk_id already exists: updates file_path/size_bytes/sha256/received_at while
+     *   preserving existing analysis_status / analysis_error / full_transcript / segments / events.
+     */
+    public synchronized boolean upsertChunkPreserveAnalysis(AudioChunk ch) {
+        if (ch == null || !YuyiProtocol.isValidChunkId(ch.chunkId)
+                || !YuyiProtocol.isValidSha256Hex(ch.sha256) || ch.sizeBytes <= 0) {
+            return false;
+        }
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            boolean exists;
+            try (Cursor c = db.query("audio_chunks", new String[]{"chunk_id"}, "chunk_id = ?",
+                    new String[]{ch.chunkId}, null, null, null)) {
+                exists = c.moveToFirst();
+            }
+
+            if (exists) {
+                ContentValues cv = new ContentValues();
+                cv.put("file_path", ch.filePath);
+                cv.put("size_bytes", ch.sizeBytes);
+                cv.put("sha256", ch.sha256.toLowerCase(java.util.Locale.US));
+                cv.put("received_at", ch.receivedAt > 0 ? ch.receivedAt : System.currentTimeMillis());
+                int updated = db.update("audio_chunks", cv, "chunk_id = ?", new String[]{ch.chunkId});
+                if (updated <= 0) return false;
+                db.setTransactionSuccessful();
+                return true;
+            }
+
+            ContentValues cv = new ContentValues();
+            cv.put("chunk_id", ch.chunkId);
+            cv.put("date_key", ch.dateKey);
+            cv.put("start_ms", ch.startMs);
+            cv.put("end_ms", ch.endMs);
+            cv.put("duration_ms", ch.durationMs);
+            cv.put("file_path", ch.filePath);
+            cv.put("size_bytes", ch.sizeBytes);
+            cv.put("sha256", ch.sha256.toLowerCase(java.util.Locale.US));
+            cv.put("mode", ch.mode);
+            cv.put("bitrate", ch.bitrate);
+            cv.put("avg_rms", ch.avgRms);
+            cv.put("peak_rms", ch.peakRms);
+            cv.put("speech_sec", ch.speechSec);
+            cv.put("markers_json", ch.markersJson == null ? "[]" : ch.markersJson);
+            cv.put("analysis_status", ch.analysisStatus == null ? "pending" : ch.analysisStatus);
+            cv.put("analysis_error", ch.analysisError == null ? "" : ch.analysisError);
+            cv.put("full_transcript", ch.fullTranscript == null ? "" : ch.fullTranscript);
+            cv.put("received_at", ch.receivedAt > 0 ? ch.receivedAt : System.currentTimeMillis());
+            long rowId = db.insertWithOnConflict("audio_chunks", null, cv, SQLiteDatabase.CONFLICT_ABORT);
+            if (rowId <= 0) return false;
+            db.setTransactionSuccessful();
+            return true;
+        } catch (Throwable e) {
+            Log.e(TAG, "upsertChunkPreserveAnalysis failed for " + ch.chunkId + ": " + e.getMessage());
+            return false;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public synchronized boolean upsertChunk(AudioChunk ch) {
+        return upsertChunkPreserveAnalysis(ch);
     }
 
     public synchronized void updateChunkStatus(String chunkId, String status, String error, String fullTranscript) {
@@ -294,6 +377,15 @@ public class YuyiDb extends SQLiteOpenHelper {
         List<AudioChunk> list = new ArrayList<>();
         try (Cursor c = getReadableDatabase().query("audio_chunks", null,
                 "analysis_status = 'pending'", null, null, null, "start_ms ASC", String.valueOf(limit))) {
+            while (c.moveToNext()) list.add(readChunk(c));
+        }
+        return list;
+    }
+
+    public synchronized List<AudioChunk> getPendingOrTranscribedChunks(int limit) {
+        List<AudioChunk> list = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().query("audio_chunks", null,
+                "analysis_status IN ('pending','transcribed')", null, null, null, "start_ms ASC", String.valueOf(limit))) {
             while (c.moveToNext()) list.add(readChunk(c));
         }
         return list;

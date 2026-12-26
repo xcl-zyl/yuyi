@@ -25,13 +25,13 @@ Current versions: Watch `v2.2.0` / Phone `v2.4.0`
 ## What It Does
 
 ### Watch (`watch-app`)
-- **Manual + Scheduled Auto Recording**: Configure daily or weekday recording windows (e.g., `08:00–22:00`) via `AlarmManager`. Outside active windows (once pending files finish syncing), the foreground service exits cleanly with zero wake locks.
-- **3 Power Modes** (synced between watch page 3 and phone settings):
-  - **Deep Sleep (Default)**: After 45s of silence, releases both `AudioRecord` and `PARTIAL_WAKE_LOCK` so the watch AP sleeps; wakes briefly every 10s (~1.8s sniff) and resumes continuous recording when speech is detected.
-  - **Smart VAD**: Keeps a 2s pre-roll ring buffer (zero clipped openings) with anti-false-trigger ZCR VAD and 20-minute batched syncing.
+- **Manual + Scheduled Auto Recording**: Configure daily or weekday recording windows (e.g., `08:00–22:00`) via `AlarmManager`. When scheduled auto-recording is enabled, outside active windows (once pending files finish syncing) it keeps an idle foreground service shell (so Android 14 does not silence next-day scheduled mic capture) while completely releasing `AudioRecord`, sniff alarms, and wake locks so the watch AP sleeps; manual-only mode exits the foreground service cleanly after sync.
+- **3 Power Modes & Pickup Sensitivity** (synced between watch page 3 and phone settings):
+  - **Deep Sleep (Default)**: After 60s of silence, releases both `AudioRecord` and `PARTIAL_WAKE_LOCK` so the watch AP sleeps; wakes briefly every 10s (~2.8s audio check) and resumes continuous recording when speech is detected. Watch Page 3 also offers 3 pickup sensitivity levels (`Standard / High [default] / Max`).
+  - **Smart VAD**: Keeps a ~2.5s pre-roll ring buffer (to reduce clipped openings) with anti-false-trigger ZCR VAD and 20-minute batched syncing.
   - **Continuous**: Uninterrupted chunked recording.
 - **7-Day Verified Local Cache**: Compresses audio to 16kHz / 24kbps AAC (~10 MB/hour). Files are deleted on-watch only after receiving a `SHA-256`-verified `CHUNK_ACK` from the phone and passing the retention window (7 days by default).
-- **No GMS Required**: Uses standard Bluetooth Classic RFCOMM (bidirectional push/pull) instead of Google Wearable Data Layer, plus optional same-Wi-Fi LAN TCP acceleration (with a 30-minute cooldown on failure).
+- **No GMS Required**: Uses standard Bluetooth Classic RFCOMM directly with system-bonded devices (no extra in-app pairing; both listeners enforce `BOND_BONDED` checks), plus transparent **AES-256-GCM encrypted LAN TCP acceleration** using a one-time random key negotiated over Bluetooth (with a 30-minute cooldown on failure).
 - **Watchface Status Indicator**: Uses AndroidX `OngoingActivity` at the 12 o'clock position (blue mic while recording, neutral mic while syncing, hidden when idle/sleeping).
 
 ### Phone (`phone-app`)
@@ -52,8 +52,8 @@ flowchart LR
     end
 
     subgraph Sync["GMS-Free Sync"]
-        S1["Bluetooth RFCOMM Push/Pull\nResume + SHA-256"]
-        S2["LAN TCP Turbo\n30-min Fail Cooldown"]
+        S1["Bluetooth RFCOMM Push/Pull\nBOND_BONDED + Bound ACK"]
+        S2["Encrypted LAN TCP Turbo\nAES-256-GCM / 30-min Cooldown"]
     end
 
     subgraph Phone["Phone App (YuyiPhone)"]
@@ -88,7 +88,7 @@ On the phone side (7.5h background run, 12.9 MB synced over BT + local SenseVoic
 
 ## Known Limitations & Tradeoffs
 
-1. **Deep Sleep wake latency**: After >45s of silence, the first **2–8 seconds** of a new sudden conversation may be clipped while the watch wakes from deep sleep. Switch to **Smart VAD** mode if you need zero-clip 2s pre-roll (at higher battery usage).
+1. **Deep Sleep wake latency**: After >60s of silence, the first **2–8 seconds** of a new sudden conversation may be clipped while the watch wakes from deep sleep. Switch to **Smart VAD** mode if you need a ~2.5s pre-roll to reduce clipped openings (at higher battery usage).
 2. **Tested hardware**: Extensively field-tested on **Xiaomi Watch 5 eSIM + Xiaomi 14 Pro**. Other Wear OS / Android watches should work since only standard Android and Bluetooth RFCOMM APIs are used, though vendor background-kill policies vary.
 3. **ABI support**: Only `arm64-v8a` (`libsherpa-onnx-jni.so`) is currently bundled for the phone app.
 4. **No Apple Watch / iOS**: watchOS does not permit persistent third-party background audio capture.
@@ -136,7 +136,7 @@ adb -s <WATCH_SERIAL> install -r watch-app/YuyiWatch.apk
 While recording on battery, the watch batches uploads (5 chunks, 1.5 MB, or 20 minutes) to avoid constant Bluetooth/Wi-Fi radio wakeups. Tap the watch status pill on the phone ("Sync now") or the button on Watch Page 3 to force an immediate sync.
 
 **Q: Where does my audio data go?**
-Raw audio, offline transcripts, and voiceprint embeddings stay strictly in your phone's local app storage and SQLite database. Only text transcripts are sent to the LLM endpoint you configure (or 100% offline if pointing to local Ollama).
+Raw audio, offline transcripts, and voiceprint embeddings stay in your phone's local app storage and SQLite database; there is no developer-operated backend or telemetry. Settings separate **Auto local offline transcription** (ON by default) from **Auto cloud AI summary** (OFF by default), and each mode stores its own API key without silent reuse. Data is only sent to the endpoint you configure when you enable auto cloud summaries or manually trigger analysis/chat (or stay fully offline with local Ollama).
 
 ---
 

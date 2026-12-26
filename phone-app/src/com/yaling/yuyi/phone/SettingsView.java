@@ -58,7 +58,8 @@ public class SettingsView extends LinearLayout {
 
     private String analysisMode;
     private String asrEngine;
-    private AppleUiKit.AppleSwitchView swAutoAnalyze;
+    private AppleUiKit.AppleSwitchView swAutoLocalAsr;
+    private AppleUiKit.AppleSwitchView swAutoCloudAnalyze;
     private AppleUiKit.AppleSwitchView swSkipSilent;
 
     // Mode 1: ASR wrapper (local offline SenseVoice vs cloud API) + Text LLM wrapper
@@ -185,7 +186,7 @@ public class SettingsView extends LinearLayout {
         body.addView(gTheme);
 
         // === Group 1: Analysis Pipeline Mode ===
-        body.addView(sectionHeader("录音分析引擎（双模均已预配）"));
+        body.addView(sectionHeader("录音分析引擎"));
         LinearLayout gMode = AppleUiKit.insetCard(ctx, theme, 14);
         LinearLayout segWrap = new LinearLayout(ctx);
         segWrap.setOrientation(VERTICAL);
@@ -199,7 +200,7 @@ public class SettingsView extends LinearLayout {
         segWrap.addView(modeSeg);
 
         TextView tvModeNote = new TextView(ctx);
-        tvModeNote.setText("模式一默认使用手机内置 SenseVoice 离线转写（免配零费用）+ 火山方舟文本大模型；模式二直接上传音频给多模态模型一步生成时间线，两套配置互不覆盖。");
+        tvModeNote.setText("默认先在手机本地完成离线转写（原声不出手机）。自动云端总结默认关闭，开启后会按所选模式自动调用你自己配置的模型；各模式 API Key 独立保存不串用。");
         tvModeNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tvModeNote.setTextColor(theme.labelSecondary);
         tvModeNote.setPadding(dp(2), dp(8), dp(2), 0);
@@ -208,7 +209,9 @@ public class SettingsView extends LinearLayout {
         gMode.addView(segWrap);
 
         gMode.addView(AppleUiKit.hairline(ctx, theme, 14));
-        swAutoAnalyze = addToggleRow(gMode, "同步新片段后自动后台分析");
+        swAutoLocalAsr = addToggleRow(gMode, "同步后自动本地离线转写（仅本机）");
+        gMode.addView(AppleUiKit.hairline(ctx, theme, 14));
+        swAutoCloudAnalyze = addToggleRow(gMode, "同步后自动云端 AI 总结");
         gMode.addView(AppleUiKit.hairline(ctx, theme, 14));
         swSkipSilent = addToggleRow(gMode, "自动跳过纯静音片段（省电省额度）");
         body.addView(gMode);
@@ -422,16 +425,13 @@ public class SettingsView extends LinearLayout {
                 pickPreset(PhonePrefs.ASR_PRESETS, p -> {
                     etAsrUrl.setText(p.baseUrl);
                     etAsrModel.setText(p.defaultModel);
-                    if (p.baseUrl.contains("ark.cn-beijing.volces.com") && etAsrKey.getText().toString().trim().isEmpty()) {
-                        etAsrKey.setText(etTextKey.getText().toString().trim());
-                    }
                 }));
         cloudAsrBox.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etAsrUrl = addInputRow(cloudAsrBox, "Base URL", PhonePrefs.DEFAULT_ARK_BASE_URL, false);
+        etAsrUrl = addInputRow(cloudAsrBox, "Base URL", "https://api.openai.com/v1", false);
         cloudAsrBox.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etAsrKey = addInputRow(cloudAsrBox, "API Key", "留空可自动复用火山密钥", true);
+        etAsrKey = addInputRow(cloudAsrBox, "API Key", "填写云端 ASR 专用密钥", true);
         cloudAsrBox.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etAsrModel = addInputRow(cloudAsrBox, "模型名", PhonePrefs.DEFAULT_MULTIMODAL_MODEL, false);
+        etAsrModel = addInputRow(cloudAsrBox, "模型名", "如 whisper-1 / SenseVoiceSmall", false);
         gAsr.addView(cloudAsrBox);
 
         mode1Wrapper.addView(gAsr);
@@ -449,11 +449,11 @@ public class SettingsView extends LinearLayout {
         gText.addView(AppleUiKit.hairline(ctx, theme, 14));
         tvTextProto = addActionRow(gText, "接口协议", "OpenAI 兼容 ▾", theme.labelSecondary, () -> cycleProto(0));
         gText.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etTextUrl = addInputRow(gText, "Base URL", PhonePrefs.DEFAULT_ARK_BASE_URL, false);
+        etTextUrl = addInputRow(gText, "Base URL", "https://api.deepseek.com/v1", false);
         gText.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etTextKey = addInputRow(gText, "API Key", "已自动预填火山方舟密钥", true);
+        etTextKey = addInputRow(gText, "API Key", "填写文本总结模型密钥", true);
         gText.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etTextModel = addInputRow(gText, "模型名", PhonePrefs.DEFAULT_TEXT_MODEL, false);
+        etTextModel = addInputRow(gText, "模型名", "如 deepseek-chat / gpt-4o-mini", false);
         gText.addView(AppleUiKit.hairline(ctx, theme, 14));
         gText.addView(makeModelTestRow(() -> fetchAndPickModel(textProto, etTextUrl, etTextKey, etTextModel),
                 () -> testModel(textProto, etTextUrl, etTextKey, etTextModel)));
@@ -472,22 +472,19 @@ public class SettingsView extends LinearLayout {
                     tvMmProto.setText(protoLabel(mmProto) + " ▾");
                     etMmUrl.setText(p.baseUrl);
                     if (!p.defaultModel.isEmpty()) etMmModel.setText(p.defaultModel);
-                    if (p.baseUrl.contains("ark.cn-beijing.volces.com") && etMmKey.getText().toString().trim().isEmpty()) {
-                        etMmKey.setText(etTextKey.getText().toString().trim());
-                    }
                 }));
         gMm.addView(AppleUiKit.hairline(ctx, theme, 14));
         tvMmProto = addActionRow(gMm, "接口协议", "OpenAI 兼容 ▾", theme.labelSecondary, () -> cycleProto(1));
         gMm.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etMmUrl = addInputRow(gMm, "Base URL", PhonePrefs.DEFAULT_ARK_BASE_URL, false);
+        etMmUrl = addInputRow(gMm, "Base URL", "https://generativelanguage.googleapis.com/v1beta", false);
         gMm.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etMmKey = addInputRow(gMm, "API Key", "已自动预填火山方舟密钥", true);
+        etMmKey = addInputRow(gMm, "API Key", "填写多模态模型专用密钥", true);
         gMm.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etMmModel = addInputRow(gMm, "模型名", PhonePrefs.DEFAULT_MULTIMODAL_MODEL, false);
+        etMmModel = addInputRow(gMm, "模型名", "如 gemini-2.5-flash / gpt-4o-audio-preview", false);
         gMm.addView(AppleUiKit.hairline(ctx, theme, 14));
 
         TextView tvMmNote = new TextView(ctx);
-        tvMmNote.setText("已预配火山方舟 doubao-seed-2.1-lite（国内直连支持 .m4a 音频输入；单段超过 65 秒自动按有声窗口切分并还原时间戳）。");
+        tvMmNote.setText("支持 Gemini 原生音频直传或 OpenAI 兼容 input_audio 接口；单段超过 65 秒自动按有声窗口切分并还原时间戳。");
         tvMmNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tvMmNote.setTextColor(theme.labelSecondary);
         tvMmNote.setPadding(dp(14), dp(8), dp(14), dp(4));
@@ -518,11 +515,11 @@ public class SettingsView extends LinearLayout {
         chatCustomBox.addView(AppleUiKit.hairline(ctx, theme, 14));
         tvChatProto = addActionRow(chatCustomBox, "接口协议", "OpenAI 兼容 ▾", theme.labelSecondary, () -> cycleProto(2));
         chatCustomBox.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etChatUrl = addInputRow(chatCustomBox, "Base URL", PhonePrefs.DEFAULT_ARK_BASE_URL, false);
+        etChatUrl = addInputRow(chatCustomBox, "Base URL", "https://api.deepseek.com/v1", false);
         chatCustomBox.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etChatKey = addInputRow(chatCustomBox, "API Key", "sk-...", true);
+        etChatKey = addInputRow(chatCustomBox, "API Key", "填写对话模型密钥", true);
         chatCustomBox.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etChatModel = addInputRow(chatCustomBox, "模型名", PhonePrefs.DEFAULT_TEXT_MODEL, false);
+        etChatModel = addInputRow(chatCustomBox, "模型名", "如 deepseek-chat / gpt-4o-mini", false);
         gChat.addView(chatCustomBox);
         body.addView(gChat);
 
@@ -549,7 +546,7 @@ public class SettingsView extends LinearLayout {
         pmWrap.addView(watchPowerSeg);
 
         TextView tvVadHint = new TextView(ctx);
-        tvVadHint.setText("• 深度省电：安静 45 秒彻底关麦并释放唤醒锁，每 10 秒短暂嗅探人声，全天续航大幅延长。\n• 语音省电：常开麦克风静音停编码，回补前 2 秒 0 漏首字。\n• 连续录：全时录音，重要会议防漏可用。");
+        tvVadHint.setText("• 深度省电：安静 60 秒彻底关麦并释放唤醒锁，每 10 秒短暂检测人声，全天续航大幅延长。\n• 语音省电：常开麦克风静音停编码，回补前 2.5 秒减少漏首字。\n• 连续录：全时录音，重要会议防漏可用。");
         tvVadHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tvVadHint.setTextColor(theme.labelSecondary);
         tvVadHint.setPadding(0, dp(8), 0, 0);
@@ -783,7 +780,8 @@ public class SettingsView extends LinearLayout {
         applyModeVisibility();
         applyAsrEngineVisibility();
 
-        swAutoAnalyze.setChecked(prefs.isAutoAnalyzeEnabled());
+        swAutoLocalAsr.setChecked(prefs.isAutoLocalAsrEnabled());
+        swAutoCloudAnalyze.setChecked(prefs.isAutoCloudAnalyzeEnabled());
         swSkipSilent.setChecked(prefs.isSkipSilentChunks());
         swSpeakerId.setChecked(prefs.isSpeakerIdEnabled());
         selectedSpeakerThresh = prefs.getSpeakerThreshold();
@@ -1287,7 +1285,8 @@ public class SettingsView extends LinearLayout {
     private void saveAll() {
         prefs.setAnalysisMode(analysisMode);
         prefs.setAsrEngine(asrEngine);
-        prefs.setAutoAnalyzeEnabled(swAutoAnalyze.isChecked());
+        prefs.setAutoLocalAsrEnabled(swAutoLocalAsr.isChecked());
+        prefs.setAutoCloudAnalyzeEnabled(swAutoCloudAnalyze.isChecked());
         prefs.setSkipSilentChunks(swSkipSilent.isChecked());
         prefs.setSpeakerIdEnabled(swSpeakerId.isChecked());
         prefs.setSpeakerThreshold(selectedSpeakerThresh);

@@ -106,42 +106,70 @@ public class AnalysisPipeline {
         this.db = YuyiDb.get(ctx);
     }
 
-    public void enqueuePending() {
+    /**
+     * Background entry after watch sync:
+     * - auto_local_asr defaults ON (runs on-device SenseVoice only, audio stays local).
+     * - auto_cloud_analyze defaults OFF (no cloud LLM/ASR/multimodal upload until toggled ON).
+     */
+    public void enqueueAutoSync() {
+        boolean allowLocal = prefs.isAutoLocalAsrEnabled();
+        boolean allowCloud = prefs.isAutoCloudAnalyzeEnabled();
+        if (!allowLocal && !allowCloud) {
+            return;
+        }
         executor.submit(() -> {
             cancelFlag.set(false);
-            List<YuyiDb.AudioChunk> pending = db.getPendingAnalysisChunks(40);
+            boolean localNow = prefs.isAutoLocalAsrEnabled();
+            boolean cloudNow = prefs.isAutoCloudAnalyzeEnabled();
+            if (!localNow && !cloudNow) return;
+
+            List<YuyiDb.AudioChunk> pending = cloudNow
+                    ? db.getPendingOrTranscribedChunks(40)
+                    : db.getPendingAnalysisChunks(40);
             if (pending.isEmpty()) return;
             int total = pending.size();
+            String title = cloudNow ? "正在离线转写与 AI 分析" : "正在本地离线转写";
             for (int i = 0; i < total; i++) {
                 if (cancelFlag.get()) {
-                    updateProgress(false, false, "已停止批量分析", "已完成 " + i + " / " + total + " 段", i, total, 0);
+                    updateProgress(false, false, "已停止后台处理", "已完成 " + i + " / " + total + " 段", i, total, 0);
                     return;
                 }
                 YuyiDb.AudioChunk ch = pending.get(i);
-                updateProgress(true, false, "正在离线转写与 AI 分析",
+                updateProgress(true, false, title,
                         "处理第 " + (i + 1) + " / " + total + " 段 (" + YuyiProtocol.hhmm(ch.startMs) + ")",
                         i, total, 0);
-                processSingleChunk(ch);
+                processSingleChunk(ch, prefs.isAutoCloudAnalyzeEnabled());
             }
-            updateProgress(false, true, "批量分析已完成", "共处理 " + total + " 段录音", total, total, 0);
+            updateProgress(false, true, cloudNow ? "自动分析已完成" : "本地离线转写已完成",
+                    "共处理 " + total + " 段录音", total, total, 0);
         });
     }
 
+    public void enqueuePending() {
+        enqueueAutoSync();
+    }
+
     /**
-     * Re-runs all pending or previously failed chunks for the given date (or globally if dateKey is empty).
+     * Manual batch analysis for pending / transcribed / failed chunks.
      */
     public void enqueuePendingAndErrors(String dateKey) {
+        enqueuePendingAndErrors(dateKey, true);
+    }
+
+    public void enqueuePendingAndErrors(String dateKey, boolean allowCloud) {
         executor.submit(() -> {
             cancelFlag.set(false);
             List<YuyiDb.AudioChunk> targets = new ArrayList<>();
             if (dateKey != null && !dateKey.isEmpty()) {
                 for (YuyiDb.AudioChunk ch : db.getChunksByDate(dateKey)) {
-                    if ("pending".equals(ch.analysisStatus) || "error".equals(ch.analysisStatus)) {
+                    boolean needLocal = "pending".equals(ch.analysisStatus) || "error".equals(ch.analysisStatus);
+                    boolean needCloud = allowCloud && "transcribed".equals(ch.analysisStatus);
+                    if (needLocal || needCloud) {
                         targets.add(ch);
                     }
                 }
             } else {
-                targets.addAll(db.getPendingAnalysisChunks(40));
+                targets.addAll(allowCloud ? db.getPendingOrTranscribedChunks(40) : db.getPendingAnalysisChunks(40));
             }
             if (targets.isEmpty()) return;
             int total = targets.size();
@@ -151,10 +179,10 @@ public class AnalysisPipeline {
                     return;
                 }
                 YuyiDb.AudioChunk ch = targets.get(i);
-                updateProgress(true, false, "正在离线转写与 AI 分析",
+                updateProgress(true, false, allowCloud ? "正在转写与 AI 分析" : "正在本地离线转写",
                         "处理第 " + (i + 1) + " / " + total + " 段 (" + YuyiProtocol.hhmm(ch.startMs) + ")",
                         i, total, 0);
-                processSingleChunk(ch);
+                processSingleChunk(ch, allowCloud || prefs.isAutoCloudAnalyzeEnabled());
             }
             updateProgress(false, true, "批量分析已完成", "共处理 " + total + " 段录音", total, total, 0);
         });
@@ -166,7 +194,7 @@ public class AnalysisPipeline {
             if (ch != null) {
                 db.updateChunkStatus(chunkId, "pending", "", null);
                 ch.analysisStatus = "pending";
-                processSingleChunk(ch);
+                processSingleChunk(ch, true);
             }
         });
     }
@@ -317,8 +345,7 @@ public class AnalysisPipeline {
             if (fullText.length() > 0) fullText.append("\n");
             fullText.append(spTag).append(ts.text);
         }
-        PhonePrefs.ModelConfig llmCfg = prefs.getTextAnalyzerConfig().isReady()
-                ? prefs.getTextAnalyzerConfig() : prefs.getMultimodalConfig();
+        PhonePrefs.ModelConfig llmCfg = prefs.getTextAnalyzerConfig();
         if (llmCfg.isReady()) {
             List<YuyiDb.TimelineEvent> events = extractEventsFromTranscript(llmCfg, ch, transcriptPrompt.toString());
             db.replaceChunkEvents(ch.chunkId, events);
@@ -326,7 +353,7 @@ public class AnalysisPipeline {
         db.updateChunkStatus(ch.chunkId, "done", "", fullText.toString());
     }
 
-    private void processSingleChunk(YuyiDb.AudioChunk ch) {
+    private void processSingleChunk(YuyiDb.AudioChunk ch, boolean allowCloud) {
         File audioFile = new File(ch.filePath);
         if (!audioFile.exists() || audioFile.length() == 0) {
             db.updateChunkStatus(ch.chunkId, "error", "本地音频文件不存在", null);
@@ -341,17 +368,28 @@ public class AnalysisPipeline {
             return;
         }
 
+        String mode = prefs.getAnalysisMode();
+        boolean needsCloudAudio = PhonePrefs.ANALYSIS_MODE_MULTIMODAL.equals(mode) || !prefs.isLocalAsrSelected();
+        if (needsCloudAudio && !allowCloud) {
+            db.updateChunkStatus(ch.chunkId, "pending", "待手动分析（未开启自动云端总结）", null);
+            notifyUpdate(ch.dateKey);
+            return;
+        }
+
+        boolean wasAlreadyTranscribed = "transcribed".equals(ch.analysisStatus);
         db.updateChunkStatus(ch.chunkId, "processing", "", null);
         notifyUpdate(ch.dateKey);
 
         try {
-            String mode = prefs.getAnalysisMode();
+            boolean shouldSummarize;
             if (PhonePrefs.ANALYSIS_MODE_MULTIMODAL.equals(mode)) {
-                runMultimodalMode(ch, audioFile);
+                shouldSummarize = runMultimodalMode(ch, audioFile);
             } else {
-                runAsrPlusLlmMode(ch, audioFile);
+                shouldSummarize = runAsrPlusLlmMode(ch, audioFile, allowCloud, wasAlreadyTranscribed);
             }
-            synthesizeDailyOverview(ch.dateKey);
+            if (allowCloud && shouldSummarize) {
+                synthesizeDailyOverview(ch.dateKey);
+            }
         } catch (Throwable e) {
             Log.e(TAG, "Chunk analysis failed: " + ch.chunkId + " -> " + e.getMessage(), e);
             db.updateChunkStatus(ch.chunkId, "error", e.getMessage(), null);
@@ -360,64 +398,86 @@ public class AnalysisPipeline {
     }
 
     // --- Mode 1: Built-in Offline ASR (or Cloud ASR) + Text LLM ---
-    private void runAsrPlusLlmMode(YuyiDb.AudioChunk ch, File audioFile) throws Exception {
-        ModelClient.AsrResult asr;
-        if (prefs.isLocalAsrSelected()) {
-            asr = LocalAsrEngine.transcribe(ctx, audioFile);
-        } else {
-            asr = ModelClient.transcribeAudio(prefs.getAsrConfig(), audioFile);
-        }
-
-        if (asr.fullText == null || meaningfulCharCount(asr.fullText) < 8) {
-            db.updateChunkStatus(ch.chunkId, "silent", "仅零散语气词或无有效语音，已自动折叠", asr.fullText == null ? "" : asr.fullText);
-            return;
-        }
-
-        List<YuyiDb.TranscriptSegment> segs = new ArrayList<>();
+    private boolean runAsrPlusLlmMode(
+            YuyiDb.AudioChunk ch, File audioFile, boolean allowCloud, boolean reuseStoredSegments) throws Exception {
         StringBuilder transcriptPrompt = new StringBuilder();
-        for (ModelClient.AsrSegment s : asr.segments) {
-            YuyiDb.TranscriptSegment ts = new YuyiDb.TranscriptSegment();
-            ts.chunkId = ch.chunkId;
-            ts.dateKey = ch.dateKey;
-            ts.offsetSec = Math.max(0, s.startSec);
-            ts.startMs = ch.startMs + ts.offsetSec * 1000L;
-            ts.endMs = ch.startMs + Math.max(ts.offsetSec + 1, s.endSec) * 1000L;
-            ts.speaker = s.speaker == null ? "" : s.speaker;
-            ts.text = s.text;
-            segs.add(ts);
-            String spTag = !ts.speaker.isEmpty() ? ("[" + ts.speaker + "] ") : "";
-            transcriptPrompt.append("[").append(YuyiProtocol.hhmmss(ts.startMs))
-                    .append(" +").append(ts.offsetSec).append("s] ")
-                    .append(spTag).append(ts.text).append("\n");
+        String fullText;
+
+        if (reuseStoredSegments && !db.getSegmentsByChunk(ch.chunkId).isEmpty()) {
+            List<YuyiDb.TranscriptSegment> stored = db.getSegmentsByChunk(ch.chunkId);
+            StringBuilder ft = new StringBuilder();
+            for (YuyiDb.TranscriptSegment ts : stored) {
+                String spTag = (ts.speaker != null && !ts.speaker.isEmpty()) ? ("[" + ts.speaker + "] ") : "";
+                transcriptPrompt.append("[").append(YuyiProtocol.hhmmss(ts.startMs))
+                        .append(" +").append(ts.offsetSec).append("s] ")
+                        .append(spTag).append(ts.text).append("\n");
+                if (ft.length() > 0) ft.append("\n");
+                ft.append(spTag).append(ts.text);
+            }
+            fullText = ft.toString();
+        } else {
+            ModelClient.AsrResult asr;
+            if (prefs.isLocalAsrSelected()) {
+                asr = LocalAsrEngine.transcribe(ctx, audioFile);
+            } else {
+                asr = ModelClient.transcribeAudio(prefs.getAsrConfig(), audioFile);
+            }
+
+            if (asr.fullText == null || meaningfulCharCount(asr.fullText) < 8) {
+                db.updateChunkStatus(ch.chunkId, "silent", "仅零散语气词或无有效语音，已自动折叠", asr.fullText == null ? "" : asr.fullText);
+                return false;
+            }
+
+            List<YuyiDb.TranscriptSegment> segs = new ArrayList<>();
+            for (ModelClient.AsrSegment s : asr.segments) {
+                YuyiDb.TranscriptSegment ts = new YuyiDb.TranscriptSegment();
+                ts.chunkId = ch.chunkId;
+                ts.dateKey = ch.dateKey;
+                ts.offsetSec = Math.max(0, s.startSec);
+                ts.startMs = ch.startMs + ts.offsetSec * 1000L;
+                ts.endMs = ch.startMs + Math.max(ts.offsetSec + 1, s.endSec) * 1000L;
+                ts.speaker = s.speaker == null ? "" : s.speaker;
+                ts.text = s.text;
+                segs.add(ts);
+                String spTag = !ts.speaker.isEmpty() ? ("[" + ts.speaker + "] ") : "";
+                transcriptPrompt.append("[").append(YuyiProtocol.hhmmss(ts.startMs))
+                        .append(" +").append(ts.offsetSec).append("s] ")
+                        .append(spTag).append(ts.text).append("\n");
+            }
+            db.replaceTranscriptSegments(ch.chunkId, segs);
+            fullText = asr.fullText;
         }
-        db.replaceTranscriptSegments(ch.chunkId, segs);
+
+        if (!allowCloud) {
+            db.updateChunkStatus(ch.chunkId, "transcribed", "", fullText);
+            return false;
+        }
 
         PhonePrefs.ModelConfig llmCfg = prefs.getTextAnalyzerConfig();
         if (!llmCfg.isReady()) {
-            db.updateChunkStatus(ch.chunkId, "done", "已完成本地转写（未配置文本总结模型）", asr.fullText);
-            return;
+            db.updateChunkStatus(ch.chunkId, "transcribed", "已完成本地转写（未配置文本总结模型）", fullText);
+            return false;
         }
 
         List<YuyiDb.TimelineEvent> events = extractEventsFromTranscript(llmCfg, ch, transcriptPrompt.toString());
         db.replaceChunkEvents(ch.chunkId, events);
-        db.updateChunkStatus(ch.chunkId, "done", "", asr.fullText);
+        db.updateChunkStatus(ch.chunkId, "done", "", fullText);
+        return true;
     }
 
     // --- Mode 2: Native Multimodal LLM direct audio upload ---
-    private void runMultimodalMode(YuyiDb.AudioChunk ch, File audioFile) throws Exception {
+    private boolean runMultimodalMode(YuyiDb.AudioChunk ch, File audioFile) throws Exception {
         PhonePrefs.ModelConfig mmCfg = prefs.getMultimodalConfig();
         if (!mmCfg.isReady()) {
-            throw new IllegalStateException("请先在设置中配置多模态直传音频模型（如火山方舟 doubao-seed-2.1-lite）");
+            throw new IllegalStateException("请先在「设置」中配置多模态音频模型与 API Key");
         }
 
         long durSec = Math.max(1L, ch.durationMs / 1000L);
-        // For OpenAI/Doubao clips > 65s, automatically transcribe in <=50s active-voice windows to prevent
-        // long-audio token degradation, then extract structured timeline events.
         if (PhonePrefs.PROTO_OPENAI.equals(mmCfg.protocol) && durSec > 65L) {
             ModelClient.AsrResult asr = ModelClient.transcribeViaChatInputAudio(mmCfg, audioFile);
             if (asr.fullText == null || asr.fullText.trim().length() < 2) {
                 db.updateChunkStatus(ch.chunkId, "silent", "多模态未检测到有效人声", "");
-                return;
+                return false;
             }
             List<YuyiDb.TranscriptSegment> segs = new ArrayList<>();
             StringBuilder transcriptPrompt = new StringBuilder();
@@ -435,12 +495,10 @@ public class AnalysisPipeline {
                         .append(ts.text).append("\n");
             }
             db.replaceTranscriptSegments(ch.chunkId, segs);
-            PhonePrefs.ModelConfig summarizer = prefs.getTextAnalyzerConfig().isReady()
-                    ? prefs.getTextAnalyzerConfig() : mmCfg;
-            List<YuyiDb.TimelineEvent> events = extractEventsFromTranscript(summarizer, ch, transcriptPrompt.toString());
+            List<YuyiDb.TimelineEvent> events = extractEventsFromTranscript(mmCfg, ch, transcriptPrompt.toString());
             db.replaceChunkEvents(ch.chunkId, events);
             db.updateChunkStatus(ch.chunkId, "done", "", asr.fullText);
-            return;
+            return true;
         }
 
         // Single-shot direct .m4a audio upload (Gemini any length, or Doubao <= 65s)
@@ -457,7 +515,7 @@ public class AnalysisPipeline {
         JSONObject root = extractJsonObject(raw);
         if (root.optBoolean("silent", false)) {
             db.updateChunkStatus(ch.chunkId, "silent", "多模态判定为静音/无有效语音", "");
-            return;
+            return false;
         }
 
         List<YuyiDb.TranscriptSegment> segs = new ArrayList<>();
@@ -486,8 +544,10 @@ public class AnalysisPipeline {
         db.replaceChunkEvents(ch.chunkId, events);
         if (segs.isEmpty() && events.isEmpty()) {
             db.updateChunkStatus(ch.chunkId, "silent", "未提取到有效内容", "");
+            return false;
         } else {
             db.updateChunkStatus(ch.chunkId, "done", "", fullText.toString());
+            return true;
         }
     }
 
@@ -528,8 +588,7 @@ public class AnalysisPipeline {
             }
         }
 
-        PhonePrefs.ModelConfig llmCfg = prefs.getTextAnalyzerConfig().isReady()
-                ? prefs.getTextAnalyzerConfig() : prefs.getMultimodalConfig();
+        PhonePrefs.ModelConfig llmCfg = prefs.getTextAnalyzerConfig();
         if (!llmCfg.isReady()) {
             db.saveDailySummary(dateKey, "当日共整理出 " + events.size() + " 条时间线事件。", mergedTodos.toString());
             return;

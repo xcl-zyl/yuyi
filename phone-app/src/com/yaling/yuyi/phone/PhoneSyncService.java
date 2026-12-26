@@ -24,6 +24,7 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.StatFs;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -33,18 +34,23 @@ import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -52,13 +58,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Dual-Path + Bidirectional Companion Sync Service (v2.2):
- * 1. Passive BT RFCOMM server (Insecure primary + auto-rebuild on BT state/ACL change) for Watch -> Phone pushes
- * 2. Active Pull Client (Phone -> Watch via WATCH_PULL_UUID) so opening the phone app or tapping Sync
- *    IMMEDIATELY pulls all pending recordings + fresh watch telemetry, defeating HyperOS screen-off process freeze!
- * 3. Same-LAN Wi-Fi TCP Turbo receiver (ephemeral port + random 32-hex auth token) advertised inside BT HELLO_RESP:
- *    transfers dozens of watch audio chunks in seconds over local Wi-Fi, with automatic BT fallback outdoors.
- * 4. Hardened 45s I/O timeout + clean corrupt-.part wipe (eliminates infinite SHA-256 resume loop).
+ * Dual-Path + Bidirectional Companion Sync Service:
+ * 1. Passive BT RFCOMM server & active pull client: works directly with system-bonded watches
+ *    (no extra in-app pairing needed) and rejects any unbonded Bluetooth peer immediately.
+ * 2. Same-LAN Wi-Fi TCP Turbo receiver: automatically encrypted with a one-time random 256-bit
+ *    AES-256-GCM key + token passed over the bonded Bluetooth handshake.
+ * 3. Reliable chunk storage: validates chunk_id/SHA-256/size/path boundary, performs strict fsync,
+ *    commits atomically (<chunkId>.m4a) with backup rollback and DB commit BEFORE sending bound ACK.
  */
 public class PhoneSyncService extends Service {
 
@@ -82,9 +88,11 @@ public class PhoneSyncService extends Service {
     private volatile ServerSocket lanServerSocket;
     private volatile int lanServerPort = 0;
     private volatile String lanAuthToken = "";
+    private volatile byte[] lanAesKey = new byte[32];
 
     private final Object btWaitLock = new Object();
     private final AtomicBoolean pulling = new AtomicBoolean(false);
+    private final ConcurrentHashMap<String, Object> chunkLocks = new ConcurrentHashMap<>();
     private final ScheduledExecutorService sessionWatchdog = Executors.newSingleThreadScheduledExecutor();
     private PhonePrefs prefs;
     private YuyiDb db;
@@ -107,7 +115,7 @@ public class PhoneSyncService extends Service {
             } else if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(act)) {
                 BluetoothDevice dev = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
                 if (dev != null && isLikelyWatch(dev)) {
-                    Log.i(TAG, "Watch ACL connected -> refreshing socket & triggering pull");
+                    Log.i(TAG, "Watch ACL connected -> triggering pull");
                     triggerPullAsync("");
                 }
             }
@@ -164,7 +172,15 @@ public class PhoneSyncService extends Service {
         db = YuyiDb.get(this);
         audioDir = new File(getFilesDir(), "watch_audio");
         if (!audioDir.exists()) audioDir.mkdirs();
-        lanAuthToken = generateRandomHex(16);
+
+        SecureRandom sr = new SecureRandom();
+        byte[] tok = new byte[16];
+        sr.nextBytes(tok);
+        lanAuthToken = YuyiProtocol.toHex(tok);
+        byte[] key = new byte[32];
+        sr.nextBytes(key);
+        lanAesKey = key;
+
         ensureChannel();
 
         IntentFilter f = new IntentFilter();
@@ -207,15 +223,14 @@ public class PhoneSyncService extends Service {
                 BluetoothAdapter adapter = getAdapter();
                 if (adapter == null || !adapter.isEnabled()) {
                     notifyUi("手机蓝牙未开启");
-                    waitQuiet(30_000L); // Park cleanly until ACTION_STATE_CHANGED wakes us
+                    waitQuiet(30_000L);
                     continue;
                 }
 
-                // Use Insecure RFCOMM so background/locked-screen handshakes never hang on MITM renegotiation
                 BluetoothServerSocket ss = adapter.listenUsingInsecureRfcommWithServiceRecord(
                         YuyiProtocol.SERVICE_NAME, YuyiProtocol.SERVICE_UUID);
                 insecureServerSocket = ss;
-                Log.i(TAG, "BT RFCOMM server listening (insecure) on " + YuyiProtocol.SERVICE_UUID);
+                Log.i(TAG, "BT RFCOMM server listening on " + YuyiProtocol.SERVICE_UUID);
                 notifyUi("同步服务就绪 · 等待手表连接");
 
                 while (running) {
@@ -231,7 +246,7 @@ public class PhoneSyncService extends Service {
         }
     }
 
-    // ==================== 2. Same-LAN Wi-Fi TCP Turbo Server ====================
+    // ==================== 2. Same-LAN Wi-Fi Encrypted TCP Turbo Server ====================
     private void lanAcceptLoop() {
         while (running) {
             try {
@@ -239,7 +254,7 @@ public class PhoneSyncService extends Service {
                 ss.setReuseAddress(true);
                 lanServerSocket = ss;
                 lanServerPort = ss.getLocalPort();
-                Log.i(TAG, "LAN Wi-Fi turbo server listening on port " + lanServerPort);
+                Log.i(TAG, "Encrypted LAN Wi-Fi turbo server listening on port " + lanServerPort);
                 while (running) {
                     Socket tcp = ss.accept();
                     new Thread(() -> handleLanTurboSession(tcp), "YuyiLanSession").start();
@@ -259,27 +274,32 @@ public class PhoneSyncService extends Service {
         try (Socket s = tcp) {
             s.setSoTimeout((int) SESSION_IDLE_TIMEOUT_MS);
             s.setTcpNoDelay(true);
-            DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream(), 65536));
-            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 65536));
+            YuyiProtocol.FrameIO io = new YuyiProtocol.AesGcmFrameIO(
+                    new DataInputStream(new BufferedInputStream(s.getInputStream(), 65536)),
+                    new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 65536)),
+                    lanAesKey, false);
 
-            YuyiProtocol.Frame first = YuyiProtocol.readFrame(in);
+            YuyiProtocol.Frame first = io.readFrame();
             if (first.type != YuyiProtocol.FRAME_HELLO_REQ) return;
             JSONObject hello = first.asJson();
-            if (!lanAuthToken.equals(hello.optString("lan_token", ""))) {
-                YuyiProtocol.writeJson(out, YuyiProtocol.FRAME_HELLO_RESP, new JSONObject().put("ok", false));
+            String gotToken = hello.optString("lan_token", "");
+            if (lanAuthToken.isEmpty() || !MessageDigest.isEqual(
+                    lanAuthToken.getBytes(StandardCharsets.UTF_8),
+                    gotToken.getBytes(StandardCharsets.UTF_8))) {
+                io.writeJson(YuyiProtocol.FRAME_HELLO_RESP, new JSONObject().put("ok", false));
                 return;
             }
 
             applyWatchHelloTelemetry(hello, null);
-            YuyiProtocol.writeJson(out, YuyiProtocol.FRAME_HELLO_RESP, new JSONObject().put("ok", true));
-            out.flush();
+            io.writeJson(YuyiProtocol.FRAME_HELLO_RESP, new JSONObject().put("ok", true));
+            io.flush();
 
             long[] lastAct = {System.currentTimeMillis()};
-            receivedCount = receiveChunksLoop(in, out, lastAct, hello, true);
+            receivedCount = receiveChunksLoop(io, lastAct, hello, true);
             finishSessionUi(hello.optBoolean("is_recording", false), hello.optString("record_mode", "idle"),
                     hello.optInt("battery", -1), receivedCount, true);
         } catch (Throwable e) {
-            Log.w(TAG, "LAN turbo session ended: " + e.getMessage());
+            Log.w(TAG, "Encrypted LAN turbo session ended: " + e.getMessage());
         }
     }
 
@@ -320,6 +340,7 @@ public class PhoneSyncService extends Service {
         BluetoothDevice watchDev = null;
 
         for (BluetoothDevice dev : candidates) {
+            if (dev.getBondState() != BluetoothDevice.BOND_BONDED) continue;
             connected = connectWatchRfcomm(dev, true, 7_000L);
             if (connected == null) {
                 connected = connectWatchRfcomm(dev, false, 5_000L);
@@ -347,8 +368,9 @@ public class PhoneSyncService extends Service {
 
         try (BluetoothSocket s = connected) {
             if (watchDev != null) prefs.setWatchBtMac(watchDev.getAddress());
-            DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream(), 16384));
-            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 16384));
+            YuyiProtocol.FrameIO io = new YuyiProtocol.PlainFrameIO(
+                    new DataInputStream(new BufferedInputStream(s.getInputStream(), 16384)),
+                    new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 16384)));
 
             JSONObject req = new JSONObject();
             req.put("cmd", "sync_now");
@@ -360,18 +382,18 @@ public class PhoneSyncService extends Service {
             }
             attachLanHints(req);
 
-            YuyiProtocol.writeJson(out, YuyiProtocol.FRAME_HELLO_REQ, req);
-            out.flush();
+            io.writeJson(YuyiProtocol.FRAME_HELLO_REQ, req);
+            io.flush();
             lastAct[0] = System.currentTimeMillis();
 
-            YuyiProtocol.Frame respFrame = YuyiProtocol.readFrame(in);
+            YuyiProtocol.Frame respFrame = io.readFrame();
             lastAct[0] = System.currentTimeMillis();
             if (respFrame.type != YuyiProtocol.FRAME_HELLO_RESP) return;
 
             JSONObject watchHello = respFrame.asJson();
             applyWatchHelloTelemetry(watchHello, watchDev != null ? watchDev.getAddress() : null);
 
-            receivedCount = receiveChunksLoop(in, out, lastAct, watchHello, false);
+            receivedCount = receiveChunksLoop(io, lastAct, watchHello, false);
             finishSessionUi(
                     watchHello.optBoolean("is_recording", false),
                     watchHello.optString("record_mode", "idle"),
@@ -421,16 +443,19 @@ public class PhoneSyncService extends Service {
         int lastBatt = prefs != null ? prefs.getWatchBattery() : -1;
 
         try (BluetoothSocket s = socket) {
-            String remoteMac = null;
-            try {
-                if (s.getRemoteDevice() != null) remoteMac = s.getRemoteDevice().getAddress();
-            } catch (Throwable ignored) {}
+            BluetoothDevice remote = s.getRemoteDevice();
+            if (remote == null || remote.getBondState() != BluetoothDevice.BOND_BONDED) {
+                Log.w(TAG, "Rejected unbonded BT client on push listener");
+                return;
+            }
+            String remoteMac = remote.getAddress();
 
-            Log.i(TAG, "[PUSH 1/4] Accepted BT socket from " + remoteMac);
-            DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream(), 16384));
-            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 16384));
+            Log.i(TAG, "[PUSH 1/4] Accepted bonded BT socket from " + remoteMac);
+            YuyiProtocol.FrameIO io = new YuyiProtocol.PlainFrameIO(
+                    new DataInputStream(new BufferedInputStream(s.getInputStream(), 16384)),
+                    new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 16384)));
 
-            YuyiProtocol.Frame first = YuyiProtocol.readFrame(in);
+            YuyiProtocol.Frame first = io.readFrame();
             lastAct[0] = System.currentTimeMillis();
             if (first.type != YuyiProtocol.FRAME_HELLO_REQ) return;
 
@@ -456,12 +481,12 @@ public class PhoneSyncService extends Service {
             }
             attachLanHints(resp);
 
-            YuyiProtocol.writeJson(out, YuyiProtocol.FRAME_HELLO_RESP, resp);
-            out.flush();
+            io.writeJson(YuyiProtocol.FRAME_HELLO_RESP, resp);
+            io.flush();
             lastAct[0] = System.currentTimeMillis();
             Log.i(TAG, "[PUSH 3/4] Sent HELLO_RESP lan=" + resp.optString("lan_ip") + ":" + resp.optInt("lan_port"));
 
-            receivedCount = receiveChunksLoop(in, out, lastAct, hello, false);
+            receivedCount = receiveChunksLoop(io, lastAct, hello, false);
             Log.i(TAG, "[PUSH 4/4] Session completed receivedCount=" + receivedCount);
             finishSessionUi(lastWatchRec, lastWatchMode, lastBatt, receivedCount, false);
         } catch (Throwable e) {
@@ -472,9 +497,9 @@ public class PhoneSyncService extends Service {
         }
     }
 
-    // ==================== Shared Chunk Receiver (BT & LAN) ====================
+    // ==================== 5. Shared Hardened Chunk Receiver (BT & Encrypted LAN) ====================
     private int receiveChunksLoop(
-            DataInputStream in, DataOutputStream out, long[] lastAct, JSONObject hello, boolean isLan) throws Exception {
+            YuyiProtocol.FrameIO io, long[] lastAct, JSONObject hello, boolean isLan) throws Exception {
         int receivedCount = 0;
         String watchName = hello.optString("watch_name", prefs.getWatchName());
         int batt = hello.optInt("battery", prefs.getWatchBattery());
@@ -485,7 +510,7 @@ public class PhoneSyncService extends Service {
         int pendingCount = hello.optInt("pending_count", 0);
 
         while (running) {
-            YuyiProtocol.Frame f = YuyiProtocol.readFrame(in);
+            YuyiProtocol.Frame f = io.readFrame();
             lastAct[0] = System.currentTimeMillis();
             if (f.type == YuyiProtocol.FRAME_BYE) {
                 break;
@@ -495,63 +520,127 @@ public class PhoneSyncService extends Service {
             }
 
             JSONObject meta = f.asJson();
-            String chunkId = meta.getString("chunk_id");
-            String expectedSha = meta.optString("sha256", "");
-            long expectedSize = meta.optLong("size", 0L);
+            String chunkId = meta.optString("chunk_id", "");
+            String expectedSha = meta.optString("sha256", "").toLowerCase(Locale.US);
+            long expectedSize = meta.optLong("size", -1L);
             Log.i(TAG, "[RECV] META chunk=" + chunkId + " size=" + expectedSize + " lan=" + isLan);
 
-            if (db.hasCompletedChunk(chunkId, expectedSha)) {
-                JSONObject off = new JSONObject();
-                off.put("chunk_id", chunkId);
-                off.put("action", "already_done");
-                off.put("offset", expectedSize);
-                YuyiProtocol.writeJson(out, YuyiProtocol.FRAME_CHUNK_OFFSET, off);
+            if (!YuyiProtocol.isValidChunkId(chunkId)) {
+                sendRejectOffset(io, chunkId, "invalid_chunk_id");
+                throw new SecurityException("Rejected invalid chunk_id");
+            }
+            if (!YuyiProtocol.isValidSha256Hex(expectedSha)) {
+                sendRejectOffset(io, chunkId, "invalid_sha256");
+                continue;
+            }
+            if (expectedSize <= 0 || expectedSize > YuyiProtocol.MAX_CHUNK_BYTES) {
+                sendRejectOffset(io, chunkId, "invalid_size");
                 continue;
             }
 
-            File partFile = new File(audioDir, chunkId + ".m4a.part");
-            File finalFile = new File(audioDir, chunkId + ".m4a");
-            // Only resume on BT if partFile is strictly smaller; on LAN always start fresh (takes <0.1s)
-            long existingOffset = (!isLan && partFile.exists()) ? partFile.length() : 0L;
-            if (existingOffset >= expectedSize || existingOffset < 0) {
-                if (partFile.exists()) partFile.delete();
-                existingOffset = 0L;
-            }
+            File partFile = YuyiProtocol.resolveSafeChunkFile(audioDir, chunkId, ".m4a.part");
+            File finalFile = YuyiProtocol.resolveSafeChunkFile(audioDir, chunkId, ".m4a");
 
-            JSONObject off = new JSONObject();
-            off.put("chunk_id", chunkId);
-            off.put("action", "send");
-            off.put("offset", existingOffset);
-            YuyiProtocol.writeJson(out, YuyiProtocol.FRAME_CHUNK_OFFSET, off);
-            lastAct[0] = System.currentTimeMillis();
+            Object lock = chunkLocks.computeIfAbsent(chunkId, k -> new Object());
+            synchronized (lock) {
+                if (db.hasCompletedChunk(chunkId, expectedSha, expectedSize)) {
+                    JSONObject off = new JSONObject();
+                    off.put("chunk_id", chunkId);
+                    off.put("action", "already_done");
+                    off.put("offset", expectedSize);
+                    off.put("sha256", expectedSha);
+                    off.put("size", expectedSize);
+                    io.writeJson(YuyiProtocol.FRAME_CHUNK_OFFSET, off);
+                    continue;
+                }
 
-            try (FileOutputStream fos = new FileOutputStream(partFile, existingOffset > 0)) {
-                while (true) {
-                    YuyiProtocol.Frame df = YuyiProtocol.readFrame(in);
-                    lastAct[0] = System.currentTimeMillis();
-                    if (df.type == YuyiProtocol.FRAME_CHUNK_DATA) {
-                        if (df.payload.length > 0) {
-                            fos.write(df.payload);
+                if (!hasSufficientPhoneStorage(expectedSize)) {
+                    sendRejectOffset(io, chunkId, "low_storage");
+                    break;
+                }
+
+                long existingOffset = (!isLan && partFile.isFile()) ? partFile.length() : 0L;
+                if (existingOffset >= expectedSize || existingOffset < 0) {
+                    if (partFile.exists()) partFile.delete();
+                    existingOffset = 0L;
+                }
+
+                JSONObject off = new JSONObject();
+                off.put("chunk_id", chunkId);
+                off.put("action", "send");
+                off.put("offset", existingOffset);
+                io.writeJson(YuyiProtocol.FRAME_CHUNK_OFFSET, off);
+                lastAct[0] = System.currentTimeMillis();
+
+                long writtenThisTransfer = 0L;
+                boolean streamValid = true;
+                String failReason = "";
+
+                try (FileOutputStream fos = new FileOutputStream(partFile, existingOffset > 0)) {
+                    while (true) {
+                        YuyiProtocol.Frame df = io.readFrame();
+                        lastAct[0] = System.currentTimeMillis();
+                        if (df.type == YuyiProtocol.FRAME_CHUNK_DATA) {
+                            int len = df.payload.length;
+                            if (len > 0) {
+                                if (existingOffset + writtenThisTransfer + len > expectedSize) {
+                                    streamValid = false;
+                                    failReason = "size_overflow";
+                                    break;
+                                }
+                                fos.write(df.payload);
+                                writtenThisTransfer += len;
+                            }
+                        } else if (df.type == YuyiProtocol.FRAME_CHUNK_EOF) {
+                            JSONObject eof = df.asJson();
+                            if (!chunkId.equals(eof.optString("chunk_id", ""))) {
+                                streamValid = false;
+                                failReason = "eof_chunk_id_mismatch";
+                                break;
+                            }
+                            fos.flush();
+                            try {
+                                fos.getFD().sync();
+                            } catch (IOException syncErr) {
+                                Log.e(TAG, "fsync failed for " + chunkId + ": " + syncErr.getMessage());
+                                streamValid = false;
+                                failReason = "fsync_failed";
+                            }
+                            break;
+                        } else {
+                            throw new IOException("Unexpected data frame type: " + df.type);
                         }
-                    } else if (df.type == YuyiProtocol.FRAME_CHUNK_EOF) {
-                        fos.flush();
-                        break;
-                    } else {
-                        throw new Exception("Unexpected data frame type: " + df.type);
                     }
                 }
-            }
 
-            String actualSha = YuyiProtocol.sha256File(partFile);
-            boolean ok = expectedSha.isEmpty() || expectedSha.equalsIgnoreCase(actualSha);
-            JSONObject ack = new JSONObject();
-            ack.put("chunk_id", chunkId);
-            ack.put("ok", ok);
-            ack.put("sha256_match", ok);
+                if (!streamValid) {
+                    partFile.delete();
+                    sendChunkAck(io, chunkId, false, false, "", 0L, failReason);
+                    if ("size_overflow".equals(failReason)) {
+                        throw new SecurityException("Peer exceeded declared chunk size");
+                    }
+                    continue;
+                }
 
-            if (ok) {
-                if (finalFile.exists()) finalFile.delete();
-                partFile.renameTo(finalFile);
+                long actualSize = partFile.length();
+                String actualSha = actualSize == expectedSize ? YuyiProtocol.sha256File(partFile) : "";
+                boolean hashOk = actualSize == expectedSize
+                        && YuyiProtocol.isValidSha256Hex(actualSha)
+                        && expectedSha.equalsIgnoreCase(actualSha);
+
+                if (!hashOk) {
+                    Log.w(TAG, "SHA/size mismatch for " + chunkId + " (size " + actualSize + "/" + expectedSize + "), deleting .part");
+                    partFile.delete();
+                    sendChunkAck(io, chunkId, false, false, actualSha, actualSize, "hash_or_size_mismatch");
+                    continue;
+                }
+
+                // Atomic move with backup rollback
+                if (!atomicCommitFile(partFile, finalFile)) {
+                    partFile.delete();
+                    sendChunkAck(io, chunkId, false, false, actualSha, actualSize, "atomic_rename_failed");
+                    continue;
+                }
 
                 YuyiDb.AudioChunk ch = new YuyiDb.AudioChunk();
                 ch.chunkId = chunkId;
@@ -560,8 +649,8 @@ public class PhoneSyncService extends Service {
                 ch.durationMs = meta.optLong("duration_ms", Math.max(1000L, ch.endMs - ch.startMs));
                 ch.dateKey = YuyiProtocol.dateKey(ch.startMs);
                 ch.filePath = finalFile.getAbsolutePath();
-                ch.sizeBytes = finalFile.length();
-                ch.sha256 = actualSha;
+                ch.sizeBytes = actualSize;
+                ch.sha256 = actualSha.toLowerCase(Locale.US);
                 ch.mode = meta.optString("mode", "manual");
                 ch.bitrate = meta.optInt("bitrate", 24000);
                 ch.avgRms = meta.optDouble("avg_rms", 0.0);
@@ -572,26 +661,101 @@ public class PhoneSyncService extends Service {
                 ch.analysisError = "";
                 ch.fullTranscript = "";
                 ch.receivedAt = System.currentTimeMillis();
-                db.upsertChunk(ch);
+
+                boolean dbOk = db.upsertChunkPreserveAnalysis(ch);
+                if (!dbOk) {
+                    Log.e(TAG, "DB commit failed for " + chunkId + "; withholding success ACK");
+                    sendChunkAck(io, chunkId, false, true, actualSha, actualSize, "db_commit_failed");
+                    continue;
+                }
 
                 receivedCount++;
+                sendChunkAck(io, chunkId, true, true, actualSha, actualSize, "");
+                lastAct[0] = System.currentTimeMillis();
+
                 prefs.updateWatchLiveStatus(watchName, batt, freeBytes, watchRec, watchMode,
                         Math.max(0, pendingCount - receivedCount), recElapsedMs);
                 notifyUi((isLan ? "Wi-Fi秒传 " : "蓝牙已收 ") + receivedCount + " 段录音");
 
-                if (prefs.isAutoAnalyzeEnabled()) {
-                    AnalysisPipeline.get(this).enqueuePending();
-                }
-            } else {
-                // Corrupt part file -> delete cleanly so next retry restarts at offset=0 without looping!
-                Log.w(TAG, "SHA mismatch for " + chunkId + " (got " + actualSha + " vs " + expectedSha + "), deleting .part");
-                partFile.delete();
+                AnalysisPipeline.get(this).enqueueAutoSync();
             }
-
-            YuyiProtocol.writeJson(out, YuyiProtocol.FRAME_CHUNK_ACK, ack);
-            lastAct[0] = System.currentTimeMillis();
         }
         return receivedCount;
+    }
+
+    private static void sendRejectOffset(YuyiProtocol.FrameIO io, String chunkId, String reason) throws Exception {
+        JSONObject off = new JSONObject();
+        off.put("chunk_id", chunkId == null ? "" : chunkId);
+        off.put("action", "reject");
+        off.put("reason", reason);
+        io.writeJson(YuyiProtocol.FRAME_CHUNK_OFFSET, off);
+    }
+
+    private static void sendChunkAck(
+            YuyiProtocol.FrameIO io, String chunkId, boolean ok, boolean shaMatch,
+            String sha256, long size, String reason) throws Exception {
+        JSONObject ack = new JSONObject();
+        ack.put("chunk_id", chunkId);
+        ack.put("ok", ok);
+        ack.put("sha256_match", shaMatch);
+        ack.put("sha256", sha256 == null ? "" : sha256);
+        ack.put("size", size);
+        if (reason != null && !reason.isEmpty()) {
+            ack.put("reason", reason);
+        }
+        io.writeJson(YuyiProtocol.FRAME_CHUNK_ACK, ack);
+    }
+
+    private boolean hasSufficientPhoneStorage(long incomingBytes) {
+        try {
+            StatFs sf = new StatFs(audioDir.getAbsolutePath());
+            return sf.getAvailableBytes() >= (incomingBytes + YuyiProtocol.MIN_PHONE_FREE_BYTES);
+        } catch (Throwable e) {
+            return true;
+        }
+    }
+
+    /**
+     * Atomically promotes .part to final <chunkId>.m4a, keeping a .bak copy until rename succeeds.
+     */
+    static boolean atomicCommitFile(File partFile, File finalFile) {
+        if (partFile == null || finalFile == null || !partFile.isFile()) return false;
+        File backup = null;
+        if (finalFile.exists()) {
+            backup = new File(finalFile.getParentFile(), finalFile.getName() + ".bak");
+            if (backup.exists()) backup.delete();
+            if (!finalFile.renameTo(backup)) {
+                return false;
+            }
+        }
+        if (partFile.renameTo(finalFile)) {
+            if (backup != null && backup.exists()) backup.delete();
+            return true;
+        }
+        // Fallback: copy to temp -> fsync -> rename (handles cross-mount edge cases)
+        File tmp = new File(finalFile.getParentFile(), finalFile.getName() + ".tmp");
+        boolean copied = false;
+        try (FileInputStream fis = new FileInputStream(partFile);
+             FileOutputStream fos = new FileOutputStream(tmp)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = fis.read(buf)) > 0) fos.write(buf, 0, n);
+            fos.flush();
+            fos.getFD().sync();
+            copied = (tmp.length() == partFile.length()) && tmp.renameTo(finalFile);
+        } catch (Throwable e) {
+            copied = false;
+        }
+        if (copied) {
+            partFile.delete();
+            if (backup != null && backup.exists()) backup.delete();
+            return true;
+        }
+        if (tmp.exists()) tmp.delete();
+        if (backup != null && backup.exists()) {
+            backup.renameTo(finalFile);
+        }
+        return false;
     }
 
     private void applyWatchHelloTelemetry(JSONObject hello, String btMac) {
@@ -619,32 +783,32 @@ public class PhoneSyncService extends Service {
         String tag = isLan ? "(Wi-Fi)" : "";
         String doneSummary = watchRec
                 ? ("手表录音中(" + ("auto".equals(watchMode) ? "定时" : "手动") + ")"
-                    + (batt >= 0 ? (" · 电量 " + batt + "%") : "")
-                    + (receivedCount > 0 ? (" · 刚同步 " + receivedCount + " 段" + tag) : ""))
-                : ("手表未录音"
-                    + (batt >= 0 ? (" · 电量 " + batt + "%") : "")
-                    + (receivedCount > 0 ? (" · 刚同步 " + receivedCount + " 段" + tag) : " · 蓝牙待命中"));
+                + (batt >= 0 ? " · 电量 " + batt + "%" : "")
+                + (receivedCount > 0 ? " · 新同步 " + receivedCount + " 段" + tag : ""))
+                : ("手表未录音 · 待机中"
+                + (batt >= 0 ? " · 电量 " + batt + "%" : "")
+                + (receivedCount > 0 ? " · 已收 " + receivedCount + " 段" + tag : ""));
         promoteForeground(doneSummary);
-        notifyUi(receivedCount > 0
-                ? ("同步完成 · 新增 " + receivedCount + " 段" + tag)
-                : (watchRec ? "手表正在录音中" : "手表在线 · 未录音"));
+        notifyUi(receivedCount > 0 ? ("已同步 " + receivedCount + " 段录音" + tag) : doneSummary);
     }
 
     private void attachLanHints(JSONObject target) {
         try {
-            if (lanServerPort > 0 && !lanAuthToken.isEmpty()) {
+            if (lanServerPort > 0 && lanAuthToken != null && !lanAuthToken.isEmpty()
+                    && lanAesKey != null && lanAesKey.length == 32) {
                 String ip = findLocalIpv4();
                 if (ip != null && !ip.isEmpty()) {
                     target.put("lan_ip", ip);
                     target.put("lan_port", lanServerPort);
                     target.put("lan_token", lanAuthToken);
+                    target.put("lan_key", YuyiProtocol.toHex(lanAesKey));
                 }
             }
         } catch (Throwable ignored) {
         }
     }
 
-    private static String findLocalIpv4() {
+    private String findLocalIpv4() {
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
             while (ifaces != null && ifaces.hasMoreElements()) {
@@ -714,14 +878,6 @@ public class PhoneSyncService extends Service {
         synchronized (btWaitLock) {
             try { btWaitLock.wait(ms); } catch (InterruptedException ignored) {}
         }
-    }
-
-    private static String generateRandomHex(int bytes) {
-        byte[] b = new byte[bytes];
-        new SecureRandom().nextBytes(b);
-        StringBuilder sb = new StringBuilder(bytes * 2);
-        for (byte v : b) sb.append(String.format(Locale.US, "%02x", v & 0xff));
-        return sb.toString();
     }
 
     private void notifyUi(String status) {

@@ -119,13 +119,21 @@ public class ChunkDb extends SQLiteOpenHelper {
                 ChunkItem item = readRow(c);
                 File f = new File(item.filePath);
                 if (!f.exists() || f.length() == 0) {
-                    deleteRow(item.chunkId);
+                    // Never silently delete DB rows here; keep record recoverable/auditable
                     continue;
                 }
                 out.add(item);
             }
         }
         return out;
+    }
+
+    /** Backfills SHA-256 and exact byte size for legacy chunks prior to strict ACK verification. */
+    public synchronized void updateChunkIntegrity(String chunkId, String sha256, long sizeBytes) {
+        ContentValues cv = new ContentValues();
+        cv.put("sha256", sha256);
+        cv.put("size_bytes", sizeBytes);
+        getWritableDatabase().update("chunks", cv, "chunk_id = ?", new String[]{chunkId});
     }
 
     public synchronized void markUploaded(String chunkId) {

@@ -22,11 +22,16 @@ public class WatchPrefs {
     private static final String KEY_LOW_BATTERY_PCT = "low_battery_pct";
     private static final String KEY_VAD_POWER_SAVE = "vad_power_save";
     private static final String KEY_POWER_MODE = "power_mode";
+    private static final String KEY_MIC_SENSITIVITY = "mic_sensitivity";
     private static final String KEY_CONFIG_VERSION = "config_version";
 
     public static final int POWER_MODE_CONTINUOUS = 0; // Full non-stop recording
     public static final int POWER_MODE_SMART_VAD = 1;  // Mic on, silence sleeps encoder + batch sync
-    public static final int POWER_MODE_DEEP_SLEEP = 2; // Silence >45s releases mic & wakelock, sniffs every 10s (max battery)
+    public static final int POWER_MODE_DEEP_SLEEP = 2; // Silence >60s releases mic & wakelock, sniffs every 10s (max battery)
+
+    public static final int SENSITIVITY_NORMAL = 0; // Standard (for louder environments)
+    public static final int SENSITIVITY_HIGH = 1;   // High (default: optimized for wrist / sleeve)
+    public static final int SENSITIVITY_MAX = 2;    // Max (for soft speech / distance)
     private static final String KEY_SKIP_UNTIL_MS = "skip_until_ms";
     private static final String KEY_MANUAL_ACTIVE = "manual_active";
     private static final String KEY_TARGET_BT_MAC = "target_bt_mac";
@@ -132,6 +137,16 @@ public class WatchPrefs {
                 .putBoolean(KEY_VAD_POWER_SAVE, clamped > POWER_MODE_CONTINUOUS)
                 .putLong(KEY_CONFIG_VERSION, System.currentTimeMillis())
                 .apply();
+    }
+
+    public int getMicSensitivity() {
+        int s = sp.getInt(KEY_MIC_SENSITIVITY, SENSITIVITY_HIGH);
+        return Math.max(SENSITIVITY_NORMAL, Math.min(SENSITIVITY_MAX, s));
+    }
+
+    public void setMicSensitivity(int level) {
+        int clamped = Math.max(SENSITIVITY_NORMAL, Math.min(SENSITIVITY_MAX, level));
+        sp.edit().putInt(KEY_MIC_SENSITIVITY, clamped).apply();
     }
 
     public List<ScheduleSlot> getSchedules() {
