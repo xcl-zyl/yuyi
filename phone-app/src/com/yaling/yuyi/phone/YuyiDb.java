@@ -391,6 +391,53 @@ public class YuyiDb extends SQLiteOpenHelper {
         return list;
     }
 
+    public synchronized List<AudioChunk> getTranscribedChunks(int limit) {
+        List<AudioChunk> list = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().query("audio_chunks", null,
+                "analysis_status = 'transcribed'", null, null, null, "start_ms ASC", String.valueOf(limit))) {
+            while (c.moveToNext()) list.add(readChunk(c));
+        }
+        return list;
+    }
+
+    public synchronized List<AudioChunk> getRetryableChunks(int limit, boolean includeTranscribed) {
+        List<AudioChunk> list = new ArrayList<>();
+        String where = includeTranscribed
+                ? "analysis_status IN ('pending','error','transcribed')"
+                : "analysis_status IN ('pending','error')";
+        try (Cursor c = getReadableDatabase().query("audio_chunks", null,
+                where, null, null, null, "start_ms ASC", String.valueOf(limit))) {
+            while (c.moveToNext()) list.add(readChunk(c));
+        }
+        return list;
+    }
+
+    /**
+     * Resets chunks left in 'processing' after a process kill/crash back to 'transcribed'
+     * (if transcript segments were already saved) or 'pending' so they are never stuck forever.
+     */
+    public synchronized int recoverStaleProcessingChunks() {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues toTranscribed = new ContentValues();
+        toTranscribed.put("analysis_status", "transcribed");
+        toTranscribed.put("analysis_error", "");
+        int recoveredTranscribed = db.update(
+                "audio_chunks",
+                toTranscribed,
+                "analysis_status = 'processing' AND chunk_id IN (SELECT DISTINCT chunk_id FROM transcript_segments)",
+                null);
+
+        ContentValues toPending = new ContentValues();
+        toPending.put("analysis_status", "pending");
+        toPending.put("analysis_error", "");
+        int recoveredPending = db.update(
+                "audio_chunks",
+                toPending,
+                "analysis_status = 'processing'",
+                null);
+        return recoveredTranscribed + recoveredPending;
+    }
+
     public synchronized List<String> getAvailableDates(int limit) {
         Set<String> set = new LinkedHashSet<>();
         set.add(YuyiProtocol.dateKey(System.currentTimeMillis()));

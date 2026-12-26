@@ -26,11 +26,11 @@ Current versions: Watch `v2.2.0` / Phone `v2.4.0`
 
 ### Watch (`watch-app`)
 - **Manual + Scheduled Auto Recording**: Configure daily or weekday recording windows (e.g., `08:00–22:00`) via `AlarmManager`. When scheduled auto-recording is enabled, outside active windows (once pending files finish syncing) it keeps an idle foreground service shell (so Android 14 does not silence next-day scheduled mic capture) while completely releasing `AudioRecord`, sniff alarms, and wake locks so the watch AP sleeps; manual-only mode exits the foreground service cleanly after sync.
-- **3 Power Modes & Pickup Sensitivity** (synced between watch page 3 and phone settings):
-  - **Deep Sleep (Default)**: After 60s of silence, releases both `AudioRecord` and `PARTIAL_WAKE_LOCK` so the watch AP sleeps; wakes briefly every 10s (~2.8s audio check) and resumes continuous recording when speech is detected. Watch Page 3 also offers 3 pickup sensitivity levels (`Standard / High [default] / Max`).
+- **3 Power Modes** (synced between watch page 3 and phone settings) & **3 Pickup Sensitivity Levels** (local toggle on watch page 3: `Standard / High [default] / Max`):
+  - **Deep Sleep (Default)**: After 60s of silence, releases both `AudioRecord` and `PARTIAL_WAKE_LOCK` so the watch AP sleeps; wakes briefly every 10s (~2.8s audio check) and resumes continuous recording when speech is detected.
   - **Smart VAD**: Keeps a ~2.5s pre-roll ring buffer (to reduce clipped openings) with anti-false-trigger ZCR VAD and 20-minute batched syncing.
   - **Continuous**: Uninterrupted chunked recording.
-- **7-Day Verified Local Cache**: Compresses audio to 16kHz / 24kbps AAC (~10 MB/hour). Files are deleted on-watch only after receiving a `SHA-256`-verified `CHUNK_ACK` from the phone and passing the retention window (7 days by default).
+- **7-Day Verified Local Cache**: Compresses audio to 16kHz / 24kbps AAC (~10 MB/hour). Files are deleted on-watch only after receiving a `SHA-256`-verified `CHUNK_ACK` from the phone and passing the retention window (7 days by default). If free watch storage drops below `200 MB`, already-synced chunks are pruned oldest-first; unsynced recordings are never deleted.
 - **No GMS Required**: Uses standard Bluetooth Classic RFCOMM directly with system-bonded devices (no extra in-app pairing; both listeners enforce `BOND_BONDED` checks), plus transparent **AES-256-GCM encrypted LAN TCP acceleration** using a one-time random key negotiated over Bluetooth (with a 30-minute cooldown on failure).
 - **Watchface Status Indicator**: Uses AndroidX `OngoingActivity` at the 12 o'clock position (blue mic while recording, neutral mic while syncing, hidden when idle/sleeping).
 
@@ -135,8 +135,11 @@ adb -s <WATCH_SERIAL> install -r watch-app/YuyiWatch.apk
 **Q: Why doesn't the watch upload immediately after every short sentence?**
 While recording on battery, the watch batches uploads (5 chunks, 1.5 MB, or 20 minutes) to avoid constant Bluetooth/Wi-Fi radio wakeups. Tap the watch status pill on the phone ("Sync now") or the button on Watch Page 3 to force an immediate sync.
 
+**Q: What if in-app offline model download is slow or blocked?**
+The downloader tries `hf-mirror.com` first and falls back to HuggingFace / GitHub (saving under app-private `files/asr_models/sensevoice/`). You can also push the files manually to `/sdcard/Android/data/com.yaling.yuyi.phone/files/` (both paths are auto-detected): `model.int8.onnx` and `tokens.txt` (SenseVoice ASR), plus optional `3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx` (3D-Speaker voiceprint).
+
 **Q: Where does my audio data go?**
-Raw audio, offline transcripts, and voiceprint embeddings stay in your phone's local app storage and SQLite database; there is no developer-operated backend or telemetry. Settings separate **Auto local offline transcription** (ON by default) from **Auto cloud AI summary** (OFF by default), and each mode stores its own API key without silent reuse. Data is only sent to the endpoint you configure when you enable auto cloud summaries or manually trigger analysis/chat (or stay fully offline with local Ollama).
+Raw audio, offline transcripts, and voiceprint embeddings stay in your phone's local app storage and SQLite database; there is no developer-operated backend or telemetry. Settings separate **Auto local offline transcription** (ON by default) from **Auto cloud AI summary** (OFF by default), and each mode stores its own API key without silent reuse. Data is only sent to the endpoint you configure when you enable auto cloud summaries or manually trigger analysis/chat: the default **Offline ASR + Text LLM** mode sends only transcript text, whereas switching to **Cloud ASR** or **Multimodal Direct Audio** uploads audio clips to your configured provider (or stay fully offline with local Ollama).
 
 ---
 

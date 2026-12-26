@@ -9,7 +9,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.InputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -171,11 +171,55 @@ public class PhonePrefs {
         consumeSeedConfigIfPresent(app);
     }
 
+    /** Test-friendly constructor accepting a SharedPreferences instance directly. */
+    public PhonePrefs(SharedPreferences sp) {
+        this.sp = sp;
+    }
+
     /**
-     * Securely ingests a one-time provisioning JSON (e.g. pushed by the user's Mac during setup
-     * or optionally bundled at build time) into private SharedPreferences.
-     * External/internal drop-in seed files are immediately deleted upon consumption.
-     * Bundled assets/yuyi_seed_config.json is applied at most once when an_api_key is empty.
+     * Returns true when switching from oldBaseUrl to newBaseUrl crosses to a different host:port
+     * while an existing API key is non-empty, so callers can clear the stale key and prevent
+     * sending one vendor's secret to another vendor's endpoint.
+     */
+    public static boolean shouldClearKeyOnPresetSwitch(String oldBaseUrl, String oldKey, String newBaseUrl) {
+        if (oldKey == null || oldKey.trim().isEmpty()) {
+            return false;
+        }
+        String oldOrigin = extractNormalizedHostPort(oldBaseUrl);
+        String newOrigin = extractNormalizedHostPort(newBaseUrl);
+        if (oldOrigin.isEmpty()) {
+            return false;
+        }
+        return !oldOrigin.equals(newOrigin);
+    }
+
+    private static String extractNormalizedHostPort(String rawUrl) {
+        if (rawUrl == null) return "";
+        String s = rawUrl.trim();
+        if (s.isEmpty()) return "";
+        try {
+            URI uri = URI.create(s);
+            String host = uri.getHost();
+            if (host != null && !host.isEmpty()) {
+                String lowerHost = host.toLowerCase(Locale.US);
+                int port = uri.getPort();
+                if (port <= 0) {
+                    String scheme = uri.getScheme();
+                    port = "http".equalsIgnoreCase(scheme) ? 80 : ("https".equalsIgnoreCase(scheme) ? 443 : -1);
+                }
+                return port > 0 ? (lowerHost + ":" + port) : lowerHost;
+            }
+        } catch (Throwable ignored) {
+        }
+        while (s.endsWith("/")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        return s.toLowerCase(Locale.US);
+    }
+
+    /**
+     * Securely ingests a one-time drop-in provisioning JSON (e.g. pushed via ADB during setup)
+     * into private SharedPreferences and immediately deletes the seed file.
      */
     private void consumeSeedConfigIfPresent(Context app) {
         File extDir = app.getExternalFilesDir(null);
@@ -200,29 +244,6 @@ public class PhonePrefs {
             } finally {
                 //noinspection ResultOfMethodCallIgnored
                 f.delete();
-            }
-        }
-
-        if (!sp.getBoolean("bundled_seed_v1", false) && sp.getString("an_api_key", "").isEmpty()) {
-            try (InputStream is = app.getAssets().open("yuyi_seed_config.json")) {
-                byte[] buf = new byte[65536];
-                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-                int n;
-                while ((n = is.read(buf)) > 0 && bos.size() < 65536) {
-                    bos.write(buf, 0, n);
-                }
-                if (bos.size() > 0) {
-                    JSONObject obj = new JSONObject(bos.toString("UTF-8"));
-                    SharedPreferences.Editor ed = sp.edit();
-                    applySeedJson(obj, ed);
-                    ed.putBoolean("bundled_seed_v1", true);
-                    ed.apply();
-                    Log.i(TAG, "Applied bundled yuyi_seed_config.json once into private prefs");
-                }
-            } catch (java.io.FileNotFoundException ignored) {
-                // Normal for open-source builds without a bundled seed asset
-            } catch (Throwable e) {
-                Log.w(TAG, "Failed to read bundled seed config: " + e.getMessage());
             }
         }
     }

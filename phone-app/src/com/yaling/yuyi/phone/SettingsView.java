@@ -200,7 +200,7 @@ public class SettingsView extends LinearLayout {
         segWrap.addView(modeSeg);
 
         TextView tvModeNote = new TextView(ctx);
-        tvModeNote.setText("默认先在手机本地完成离线转写（原声不出手机）。自动云端总结默认关闭，开启后会按所选模式自动调用你自己配置的模型；各模式 API Key 独立保存不串用。");
+        tvModeNote.setText("默认仅在手机本地完成离线转写（原声不出手机）。自动云端总结默认关闭：开启后，「内置离线 ASR + 文本」模式仅向所配模型发送转写文本；若切到「云端 API 转写」或「多模态直传音频」，则会将对应录音音频上传至你填写的服务商接口。各模式 API Key 独立保存不串用。");
         tvModeNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tvModeNote.setTextColor(theme.labelSecondary);
         tvModeNote.setPadding(dp(2), dp(8), dp(2), 0);
@@ -422,10 +422,8 @@ public class SettingsView extends LinearLayout {
         cloudAsrBox = new LinearLayout(ctx);
         cloudAsrBox.setOrientation(VERTICAL);
         addActionRow(cloudAsrBox, "选择云端 ASR 厂商模板", "预设 ›", theme.blue, () ->
-                pickPreset(PhonePrefs.ASR_PRESETS, p -> {
-                    etAsrUrl.setText(p.baseUrl);
-                    etAsrModel.setText(p.defaultModel);
-                }));
+                pickPreset(PhonePrefs.ASR_PRESETS, p ->
+                        applyPresetEndpoint(etAsrUrl, etAsrKey, etAsrModel, p)));
         cloudAsrBox.addView(AppleUiKit.hairline(ctx, theme, 14));
         etAsrUrl = addInputRow(cloudAsrBox, "Base URL", "https://api.openai.com/v1", false);
         cloudAsrBox.addView(AppleUiKit.hairline(ctx, theme, 14));
@@ -443,8 +441,7 @@ public class SettingsView extends LinearLayout {
                 pickPreset(PhonePrefs.LLM_PRESETS, p -> {
                     textProto = p.protocol;
                     tvTextProto.setText(protoLabel(textProto) + " ▾");
-                    etTextUrl.setText(p.baseUrl);
-                    if (!p.defaultModel.isEmpty()) etTextModel.setText(p.defaultModel);
+                    applyPresetEndpoint(etTextUrl, etTextKey, etTextModel, p);
                 }));
         gText.addView(AppleUiKit.hairline(ctx, theme, 14));
         tvTextProto = addActionRow(gText, "接口协议", "OpenAI 兼容 ▾", theme.labelSecondary, () -> cycleProto(0));
@@ -470,8 +467,7 @@ public class SettingsView extends LinearLayout {
                 pickPreset(PhonePrefs.MULTIMODAL_PRESETS, p -> {
                     mmProto = p.protocol;
                     tvMmProto.setText(protoLabel(mmProto) + " ▾");
-                    etMmUrl.setText(p.baseUrl);
-                    if (!p.defaultModel.isEmpty()) etMmModel.setText(p.defaultModel);
+                    applyPresetEndpoint(etMmUrl, etMmKey, etMmModel, p);
                 }));
         gMm.addView(AppleUiKit.hairline(ctx, theme, 14));
         tvMmProto = addActionRow(gMm, "接口协议", "OpenAI 兼容 ▾", theme.labelSecondary, () -> cycleProto(1));
@@ -509,8 +505,7 @@ public class SettingsView extends LinearLayout {
                 pickPreset(PhonePrefs.LLM_PRESETS, p -> {
                     chatProto = p.protocol;
                     tvChatProto.setText(protoLabel(chatProto) + " ▾");
-                    etChatUrl.setText(p.baseUrl);
-                    if (!p.defaultModel.isEmpty()) etChatModel.setText(p.defaultModel);
+                    applyPresetEndpoint(etChatUrl, etChatKey, etChatModel, p);
                 }));
         chatCustomBox.addView(AppleUiKit.hairline(ctx, theme, 14));
         tvChatProto = addActionRow(chatCustomBox, "接口协议", "OpenAI 兼容 ▾", theme.labelSecondary, () -> cycleProto(2));
@@ -1406,6 +1401,19 @@ public class SettingsView extends LinearLayout {
                 .setTitle("选择模型厂商预设")
                 .setItems(labels, (d, which) -> consumer.apply(presets[which]))
                 .show();
+    }
+
+    private void applyPresetEndpoint(EditText urlEt, EditText keyEt, EditText modelEt, PhonePrefs.VendorPreset p) {
+        String oldUrl = urlEt.getText().toString();
+        String oldKey = keyEt.getText().toString();
+        if (PhonePrefs.shouldClearKeyOnPresetSwitch(oldUrl, oldKey, p.baseUrl)) {
+            keyEt.setText("");
+            Toast.makeText(ctx, "已切换服务商，请重新填写对应 API Key", Toast.LENGTH_SHORT).show();
+        }
+        urlEt.setText(p.baseUrl);
+        if (!p.defaultModel.isEmpty()) {
+            modelEt.setText(p.defaultModel);
+        }
     }
 
     // target: 0 = text analyzer, 1 = multimodal, 2 = chat

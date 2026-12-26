@@ -73,18 +73,10 @@ fi
 
 echo "[1/5] Compiling phone resources with aapt2 ($BT_VER)..."
 "$BT/aapt2" compile --dir "$PROJ_DIR/res" -o "$BUILD/res_flat/res.zip"
-ASSETS_ARGS=()
-if [ -f "$PROJ_DIR/local-seed.json" ]; then
-  mkdir -p "$BUILD/assets_pkg/assets"
-  cp "$PROJ_DIR/local-seed.json" "$BUILD/assets_pkg/assets/yuyi_seed_config.json"
-  ASSETS_ARGS=(-A "$BUILD/assets_pkg/assets")
-  echo "Bundling local-seed.json into APK assets (private build)"
-fi
 "$BT/aapt2" link \
   -I "$PLATFORM" \
   --manifest "$PROJ_DIR/AndroidManifest.xml" \
   --java "$BUILD/gen" \
-  ${ASSETS_ARGS[@]+"${ASSETS_ARGS[@]}"} \
   -o "$BUILD/unaligned.apk" \
   "$BUILD/res_flat/res.zip"
 

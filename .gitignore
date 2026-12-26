@@ -1,5 +1,6 @@
 # Build artifacts & compiled APKs
 **/build/
+tests/build/
 *.apk
 *.idsig
 *.aab
