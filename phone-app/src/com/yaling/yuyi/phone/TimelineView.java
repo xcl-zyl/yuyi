@@ -1049,15 +1049,18 @@ public class TimelineView extends LinearLayout {
             card.addView(err);
         }
 
+        TextView previewView = null;
+        boolean longTranscript = ch.fullTranscript != null && ch.fullTranscript.length() > 140;
+        String shortTranscript = longTranscript ? (ch.fullTranscript.substring(0, 140) + "…") : ch.fullTranscript;
+        final boolean[] expanded = {false};
         if (ch.fullTranscript != null && !ch.fullTranscript.isEmpty()) {
-            TextView preview = new TextView(ctx);
-            String p = ch.fullTranscript.length() > 140 ? ch.fullTranscript.substring(0, 140) + "…" : ch.fullTranscript;
-            preview.setText(p);
-            preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            preview.setTextColor(theme.labelSecondary);
-            preview.setPadding(0, 0, 0, dp(10));
-            preview.setLineSpacing(dp(2), 1f);
-            card.addView(preview);
+            previewView = new TextView(ctx);
+            previewView.setText(shortTranscript);
+            previewView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            previewView.setTextColor(theme.labelSecondary);
+            previewView.setPadding(0, 0, 0, dp(10));
+            previewView.setLineSpacing(dp(2), 1f);
+            card.addView(previewView);
         }
 
         LinearLayout btns = new LinearLayout(ctx);
@@ -1071,6 +1074,23 @@ public class TimelineView extends LinearLayout {
             }
         });
         btns.addView(btnPlay);
+
+        if (longTranscript && previewView != null) {
+            final TextView pv = previewView;
+            TextView btnToggle = AppleUiKit.pillLabel(ctx, "展开全文", theme.blueSoftBg, theme.blue);
+            btnToggle.setPadding(dp(12), dp(6), dp(12), dp(6));
+            LayoutParams tlp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.setMargins(dp(8), 0, 0, 0);
+            btnToggle.setLayoutParams(tlp);
+            Runnable toggleFull = () -> {
+                expanded[0] = !expanded[0];
+                pv.setText(expanded[0] ? ch.fullTranscript : shortTranscript);
+                btnToggle.setText(expanded[0] ? "收起全文" : "展开全文");
+            };
+            pv.setOnClickListener(v -> toggleFull.run());
+            btnToggle.setOnClickListener(v -> toggleFull.run());
+            btns.addView(btnToggle);
+        }
 
         TextView btnRe = AppleUiKit.pillLabel(ctx, "↻ 重新分析", theme.fillTertiary, theme.labelPrimary);
         btnRe.setPadding(dp(12), dp(6), dp(12), dp(6));

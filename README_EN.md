@@ -81,7 +81,7 @@ adb -s WATCH_SERIAL install -r watch-app/YuyiWatch.apk
 
 1. Open Yuyi on both devices and grant nearby device and notification permissions when prompted. The watch needs microphone access. The phone also needs it to enroll a voiceprint.
 2. On the phone, select on-device transcription (手机内置离线) in Settings and download SenseVoice (about 226 MB). Wait for the ready status.
-3. Record a few complete sentences on the watch. Stop, then tap 立即同步手机 on page 3. In the phone journal (手记), check playback and transcription status.
+3. Record a few complete sentences on the watch. Stop, then tap 立即同步手机 on page 3. For offline transcription alone, switch to Voice Memos (手记 → 语音备忘录) to read the transcript (tap to expand longer clips) and play back the audio; generating the Daily Timeline requires configuring a text or multimodal model and running analysis.
 4. To distinguish your speech from others, download 3D-Speaker Cam++ (about 27 MB) and read aloud for 6–12 seconds. You can add samples by selecting 这句是我说的 on a timestamped sentence in an expanded timeline entry. Relabel a single clip or today's recordings. Speaker labels can be wrong.
 5. For AI timelines or chat, choose a preset under 文本总结模型. Check the endpoint, current model ID and API key, then test and save. Yuyi implements OpenAI-compatible, Gemini and Anthropic interfaces. Preset names may go out of date. Skip this step if you only need offline transcription.
 

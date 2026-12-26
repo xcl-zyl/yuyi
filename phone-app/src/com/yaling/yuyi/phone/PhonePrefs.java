@@ -80,7 +80,7 @@ public class PhonePrefs {
 
     // Text Analyzer & Chat LLM presets (supports any OpenAI-compatible, Gemini, or Anthropic endpoint)
     public static final VendorPreset[] LLM_PRESETS = new VendorPreset[]{
-            new VendorPreset("DeepSeek (官方直连)", PROTO_OPENAI, "https://api.deepseek.com/v1", "deepseek-chat", false),
+            new VendorPreset("DeepSeek (官方直连)", PROTO_OPENAI, "https://api.deepseek.com/v1", "deepseek-flash", false),
             new VendorPreset("OpenAI (GPT)", PROTO_OPENAI, "https://api.openai.com/v1", "gpt-4o-mini", false),
             new VendorPreset("Google Gemini (原生)", PROTO_GEMINI, "https://generativelanguage.googleapis.com/v1beta", "gemini-3.5-flash-lite", true),
             new VendorPreset("Anthropic Claude (原生)", PROTO_ANTHROPIC, "https://api.anthropic.com", "claude-sonnet-4-6", false),

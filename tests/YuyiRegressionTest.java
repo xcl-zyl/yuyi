@@ -259,7 +259,7 @@ public class YuyiRegressionTest {
             assertTrue(prefs.isAutoLocalAsrEnabled(), "auto_local_asr default ON");
             assertTrue(!prefs.isAutoCloudAnalyzeEnabled(), "auto_cloud_analyze default OFF");
 
-            prefs.saveTextAnalyzerConfig(PhonePrefs.PROTO_OPENAI, "https://api.deepseek.com/v1", "sk-test", "deepseek-chat");
+            prefs.saveTextAnalyzerConfig(PhonePrefs.PROTO_OPENAI, "https://api.deepseek.com/v1", "sk-test", "deepseek-flash");
             assertTrue(!prefs.isAutoCloudAnalyzeEnabled(), "Filling API key must NOT turn auto_cloud_analyze ON");
 
             prefs.setAutoCloudAnalyzeEnabled(true);
@@ -275,7 +275,7 @@ public class YuyiRegressionTest {
             assertTrue(prefs.getMultimodalConfig().apiKey.isEmpty(), "Multimodal must NOT reuse text key");
 
             PhonePrefs prefs2 = createInMemoryPhonePrefs();
-            prefs2.saveMultimodalConfig(PhonePrefs.PROTO_GEMINI, "https://generativelanguage.googleapis.com/v1beta", "mm-key", "gemini-2.5-flash");
+            prefs2.saveMultimodalConfig(PhonePrefs.PROTO_GEMINI, "https://generativelanguage.googleapis.com/v1beta", "mm-key", "gemini-3.5-flash-lite");
             assertTrue(prefs2.getChatConfig().apiKey.isEmpty(), "Chat sharing text analyzer must NOT fall back to multimodal key");
         });
 
