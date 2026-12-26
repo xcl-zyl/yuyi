@@ -82,20 +82,20 @@ public class PhonePrefs {
     public static final VendorPreset[] LLM_PRESETS = new VendorPreset[]{
             new VendorPreset("DeepSeek (官方直连)", PROTO_OPENAI, "https://api.deepseek.com/v1", "deepseek-chat", false),
             new VendorPreset("OpenAI (GPT)", PROTO_OPENAI, "https://api.openai.com/v1", "gpt-4o-mini", false),
-            new VendorPreset("Google Gemini (原生)", PROTO_GEMINI, "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash", true),
-            new VendorPreset("Anthropic Claude (原生)", PROTO_ANTHROPIC, "https://api.anthropic.com", "claude-sonnet-4-20250514", false),
-            new VendorPreset("火山方舟 · DeepSeek / Doubao", PROTO_OPENAI, DEFAULT_ARK_BASE_URL, "deepseek-v3-250324", false),
+            new VendorPreset("Google Gemini (原生)", PROTO_GEMINI, "https://generativelanguage.googleapis.com/v1beta", "gemini-3.5-flash-lite", true),
+            new VendorPreset("Anthropic Claude (原生)", PROTO_ANTHROPIC, "https://api.anthropic.com", "claude-sonnet-4-6", false),
+            new VendorPreset("火山方舟 · DeepSeek / Doubao", PROTO_OPENAI, DEFAULT_ARK_BASE_URL, "", false),
             new VendorPreset("硅基流动 SiliconFlow", PROTO_OPENAI, "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-72B-Instruct", false),
-            new VendorPreset("OpenRouter (聚合网关)", PROTO_OPENAI, "https://openrouter.ai/api/v1", "google/gemini-2.5-flash", false),
+            new VendorPreset("OpenRouter (聚合网关)", PROTO_OPENAI, "https://openrouter.ai/api/v1", "google/gemini-3.5-flash-lite", false),
             new VendorPreset("本地 Ollama / 自定义 OpenAI 兼容", PROTO_OPENAI, "http://192.168.1.100:11434/v1", "qwen2.5:14b", false)
     };
 
     // Dedicated Multimodal Audio-Direct presets
     public static final VendorPreset[] MULTIMODAL_PRESETS = new VendorPreset[]{
-            new VendorPreset("Google Gemini 2.5 Flash（原生直传 M4A）", PROTO_GEMINI, "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash", true),
-            new VendorPreset("OpenAI GPT-4o Audio（input_audio）", PROTO_OPENAI, "https://api.openai.com/v1", "gpt-4o-audio-preview", true),
-            new VendorPreset("OpenRouter Gemini 2.5 Flash", PROTO_OPENAI, "https://openrouter.ai/api/v1", "google/gemini-2.5-flash", true),
-            new VendorPreset("火山方舟 · Doubao 多模态", PROTO_OPENAI, DEFAULT_ARK_BASE_URL, "doubao-1-5-pro-32k-250115", true)
+            new VendorPreset("Google Gemini（原生直传 M4A）", PROTO_GEMINI, "https://generativelanguage.googleapis.com/v1beta", "gemini-3.5-flash-lite", true),
+            new VendorPreset("OpenAI Audio（input_audio）", PROTO_OPENAI, "https://api.openai.com/v1", "gpt-audio-1.5", true),
+            new VendorPreset("OpenRouter Gemini 多模态", PROTO_OPENAI, "https://openrouter.ai/api/v1", "google/gemini-3.5-flash-lite", true),
+            new VendorPreset("火山方舟 · Doubao 多模态", PROTO_OPENAI, DEFAULT_ARK_BASE_URL, "", true)
     };
 
     // Optional Cloud ASR presets (when user switches away from built-in offline SenseVoice)

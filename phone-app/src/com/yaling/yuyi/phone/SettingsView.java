@@ -461,7 +461,7 @@ public class SettingsView extends LinearLayout {
         etTextKey = addInputRow(gText, "API Key", "填写文本总结模型密钥", true);
         attachKeyOriginWatcher(SLOT_TEXT, etTextUrl, etTextKey);
         gText.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etTextModel = addInputRow(gText, "模型名", "如 deepseek-chat / gpt-4o-mini", false);
+        etTextModel = addInputRow(gText, "模型名", "填写或点下方拉取当前可用模型", false);
         gText.addView(AppleUiKit.hairline(ctx, theme, 14));
         gText.addView(makeModelTestRow(() -> fetchAndPickModel(SLOT_TEXT, textProto, etTextUrl, etTextKey, etTextModel),
                 () -> testModel(SLOT_TEXT, textProto, etTextUrl, etTextKey, etTextModel)));
@@ -488,7 +488,7 @@ public class SettingsView extends LinearLayout {
         etMmKey = addInputRow(gMm, "API Key", "填写多模态模型专用密钥", true);
         attachKeyOriginWatcher(SLOT_MM, etMmUrl, etMmKey);
         gMm.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etMmModel = addInputRow(gMm, "模型名", "如 gemini-2.5-flash / gpt-4o-audio-preview", false);
+        etMmModel = addInputRow(gMm, "模型名", "填写或点下方拉取当前可用模型", false);
         gMm.addView(AppleUiKit.hairline(ctx, theme, 14));
 
         TextView tvMmNote = new TextView(ctx);
@@ -527,7 +527,7 @@ public class SettingsView extends LinearLayout {
         etChatKey = addInputRow(chatCustomBox, "API Key", "填写对话模型密钥", true);
         attachKeyOriginWatcher(SLOT_CHAT, etChatUrl, etChatKey);
         chatCustomBox.addView(AppleUiKit.hairline(ctx, theme, 14));
-        etChatModel = addInputRow(chatCustomBox, "模型名", "如 deepseek-chat / gpt-4o-mini", false);
+        etChatModel = addInputRow(chatCustomBox, "模型名", "填写当前对话模型名", false);
         gChat.addView(chatCustomBox);
         body.addView(gChat);
 
@@ -1481,9 +1481,7 @@ public class SettingsView extends LinearLayout {
 
     private void applyPresetEndpoint(int slot, EditText urlEt, EditText keyEt, EditText modelEt, PhonePrefs.VendorPreset p) {
         urlEt.setText(p.baseUrl);
-        if (!p.defaultModel.isEmpty()) {
-            modelEt.setText(p.defaultModel);
-        }
+        modelEt.setText(p.defaultModel);
         ensureOriginMatchesOrClearKey(slot, urlEt, keyEt, true);
     }
 
