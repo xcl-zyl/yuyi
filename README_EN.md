@@ -4,7 +4,13 @@
 
 Turn an Android smartwatch into a personal voice memory device: the watch records and buffers audio independently; the phone handles offline transcription and speaker matching, with optional AI timeline and Q&A via your own model—no extra hardware required. Phone `v2.4.0` · Watch `v2.2.0`.
 
-I wanted to capture an idea or replay something someone said in a meeting without carrying another recorder. I already wore a watch, so I built Yuyi. The watch saves audio while the phone is away and can sync later. Once the offline model is installed, transcription runs on the phone without an internet connection or an API key.
+## Why I built Yuyi
+
+In the AI era, personal data is the real foundation. Capturing everyday life on video is still impractical for most of us, whereas audio can be recorded naturally with the smartwatch already on your wrist. I built Yuyi to turn an existing watch into a personal memory archive: the watch stores audio locally first, and once synced, your phone handles offline transcription and speaker matching—keeping your daily experiences in your own hands.
+
+More than a recorder, I wanted it to be a personal memory companion. After a work presentation or meeting, you can replay it to see what could have gone better; after a misunderstanding or disagreement with a partner, you can revisit the conversation calmly to find the root cause and work through it. Over time, these records let you reflect, iterate on yourself, and build a memory archive that truly belongs to you.
+
+Those are just two examples from work and daily life. How else to use it is up to all of you to explore—beyond reflection and growth, it may also quietly capture moments worth cherishing and voices you will be glad to hear again years later.
 
 **Try a short recording and play it back on your phone before relying on Yuyi.** For an important meeting, choose Continuous. The default Deep Sleep mode periodically turns off the microphone and can miss the opening words or an entire short remark.
 
