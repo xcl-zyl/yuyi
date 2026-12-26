@@ -1,8 +1,8 @@
 # Yuyi 语忆
 
-[简体中文](./README.md) · [Sync protocol](./PROTOCOL.md) · [Third-party notices](./THIRD_PARTY_NOTICES.md)
+[简体中文](./README.md) · [Download latest release](https://github.com/xcl-zyl/yuyi/releases/latest) · [Sync protocol](./PROTOCOL.md) · [Third-party notices](./THIRD_PARTY_NOTICES.md)
 
-Turn an Android smartwatch into a personal voice memory device: the watch records and buffers audio independently; the phone handles offline transcription, speaker matching, and timeline Q&A—no extra hardware required. Watch `v2.2.0` · Phone `v2.4.0`.
+Turn an Android smartwatch into a personal voice memory device: the watch records and buffers audio independently; the phone handles offline transcription and speaker matching, with optional AI timeline and Q&A via your own model—no extra hardware required. Phone `v2.4.0` · Watch `v2.2.0`.
 
 I wanted to capture an idea or replay something someone said in a meeting without carrying another recorder. I already wore a watch, so I built Yuyi. The watch saves audio while the phone is away and can sync later. Once the offline model is installed, transcription runs on the phone without an internet connection or an API key.
 
@@ -54,6 +54,16 @@ Power mode syncs between the two devices. Sensitivity is set on the watch only, 
 ## Requirements and installation
 
 Both apps require Android 8.0 (API 26) or later. The watch must support APK installation, a microphone and Bluetooth Classic RFCOMM. The phone package includes native libraries for `arm64-v8a` only. Long-term use has been documented on a Xiaomi Watch 5 eSIM paired with a Xiaomi 14 Pro running HyperOS. Installation, scheduling and background behavior on other watches remain unverified. There is no iOS or watchOS client.
+
+### Install from Releases
+
+Download `YuyiPhone-v2.4.0-arm64-v8a.apk` and `YuyiWatch-v2.2.0.apk` from [GitHub Releases](https://github.com/xcl-zyl/yuyi/releases/latest) (checksums are in `SHA256SUMS.txt`). You can sideload the phone APK directly, or install both apps over [ADB (Platform-Tools)](https://developer.android.com/tools/adb) after enabling debugging on each device:
+
+```bash
+adb devices
+adb -s PHONE_SERIAL install -r YuyiPhone-v2.4.0-arm64-v8a.apk
+adb -s WATCH_SERIAL install -r YuyiWatch-v2.2.0.apk
+```
 
 ### Build from source
 

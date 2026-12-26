@@ -1,8 +1,8 @@
 # 语忆 Yuyi
 
-[English](./README_EN.md) · [同步协议](./PROTOCOL.md) · [第三方许可](./THIRD_PARTY_NOTICES.md)
+[English](./README_EN.md) · [下载最新版本](https://github.com/xcl-zyl/yuyi/releases/latest) · [同步协议](./PROTOCOL.md) · [第三方许可](./THIRD_PARTY_NOTICES.md)
 
-把已有的安卓智能手表变成随身语音记忆设备：手表负责独立录音与缓存，手机负责离线转写、声纹区分与记忆整理，无需额外硬件。手表端 `v2.2.0`，手机端 `v2.4.0`。
+把已有的安卓智能手表变成随身语音记忆设备：手表负责独立录音与缓存，手机负责离线转写与声纹区分，并可接入自选模型生成时间线和问答，无需额外硬件。手机端 `v2.4.0` · 手表端 `v2.2.0`。
 
 我每天都戴手表，想随手记下灵感、回听会议里的某句话，又不想多带一台录音设备。于是做了语忆。手表可以先把录音存下来，等手机连上再同步。下载好离线模型后，手机不用联网、也不用填 API Key 就能转写。
 
@@ -54,6 +54,16 @@
 ## 设备与安装
 
 两个应用最低要求 Android 8.0（API 26）。手表需能安装 APK、使用麦克风和经典蓝牙 RFCOMM。手机端随包提供的原生库仅支持 `arm64-v8a`。目前长期使用记录来自 Xiaomi Watch 5 eSIM 和 Xiaomi 14 Pro（HyperOS）。其他手表的安装权限、定时唤醒和后台运行表现有待验证。项目没有 iOS 或 watchOS 客户端。
+
+### 直接下载安装
+
+从 [GitHub Releases](https://github.com/xcl-zyl/yuyi/releases/latest) 下载 `YuyiPhone-v2.4.0-arm64-v8a.apk` 和 `YuyiWatch-v2.2.0.apk`（可对照同页的 `SHA256SUMS.txt` 校验完整性）。手机端也可直接点击安装包安装；通过电脑 [ADB (Platform-Tools)](https://developer.android.com/tools/adb) 安装两端的命令如下（请先在手机和手表上开启调试并授权电脑，将下方序列号替换为 `adb devices` 显示的实际值）：
+
+```bash
+adb devices
+adb -s PHONE_SERIAL install -r YuyiPhone-v2.4.0-arm64-v8a.apk
+adb -s WATCH_SERIAL install -r YuyiWatch-v2.2.0.apk
+```
 
 ### 从源码构建
 
