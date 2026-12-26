@@ -177,37 +177,56 @@ public class PhonePrefs {
     }
 
     /**
-     * Returns true when switching from oldBaseUrl to newBaseUrl crosses to a different host:port
-     * while an existing API key is non-empty, so callers can clear the stale key and prevent
-     * sending one vendor's secret to another vendor's endpoint.
+     * Returns true when switching from oldBaseUrl to newBaseUrl crosses to a different
+     * scheme://host:effectivePort while an existing API key is non-empty, so callers can clear
+     * the stale key and prevent sending one vendor's secret to another vendor's endpoint.
      */
     public static boolean shouldClearKeyOnPresetSwitch(String oldBaseUrl, String oldKey, String newBaseUrl) {
         if (oldKey == null || oldKey.trim().isEmpty()) {
             return false;
         }
-        String oldOrigin = extractNormalizedHostPort(oldBaseUrl);
-        String newOrigin = extractNormalizedHostPort(newBaseUrl);
+        String oldOrigin = normalizeEndpointOrigin(oldBaseUrl);
+        String newOrigin = normalizeEndpointOrigin(newBaseUrl);
         if (oldOrigin.isEmpty()) {
             return false;
         }
         return !oldOrigin.equals(newOrigin);
     }
 
-    private static String extractNormalizedHostPort(String rawUrl) {
+    /**
+     * Returns true if currentKey is empty or still bound to the normalized scheme://host:port
+     * of currentBaseUrl.
+     */
+    public static boolean isKeyBoundToEndpoint(String boundOrigin, String currentBaseUrl, String currentKey) {
+        if (currentKey == null || currentKey.trim().isEmpty()) {
+            return true;
+        }
+        String curOrigin = normalizeEndpointOrigin(currentBaseUrl);
+        if (curOrigin.isEmpty()) {
+            return false;
+        }
+        if (boundOrigin == null || boundOrigin.trim().isEmpty()) {
+            return true;
+        }
+        return boundOrigin.trim().equals(curOrigin);
+    }
+
+    public static String normalizeEndpointOrigin(String rawUrl) {
         if (rawUrl == null) return "";
         String s = rawUrl.trim();
         if (s.isEmpty()) return "";
         try {
             URI uri = URI.create(s);
+            String scheme = uri.getScheme();
             String host = uri.getHost();
-            if (host != null && !host.isEmpty()) {
+            if (scheme != null && !scheme.isEmpty() && host != null && !host.isEmpty()) {
+                String lowerScheme = scheme.toLowerCase(Locale.US);
                 String lowerHost = host.toLowerCase(Locale.US);
                 int port = uri.getPort();
                 if (port <= 0) {
-                    String scheme = uri.getScheme();
-                    port = "http".equalsIgnoreCase(scheme) ? 80 : ("https".equalsIgnoreCase(scheme) ? 443 : -1);
+                    port = "http".equals(lowerScheme) ? 80 : ("https".equals(lowerScheme) ? 443 : -1);
                 }
-                return port > 0 ? (lowerHost + ":" + port) : lowerHost;
+                return port > 0 ? (lowerScheme + "://" + lowerHost + ":" + port) : (lowerScheme + "://" + lowerHost);
             }
         } catch (Throwable ignored) {
         }
@@ -255,23 +274,43 @@ public class PhonePrefs {
         if (obj.has("auto_cloud_analyze")) ed.putBoolean("auto_cloud_analyze", obj.optBoolean("auto_cloud_analyze", false));
 
         if (obj.has("asr_base_url")) ed.putString("asr_base_url", obj.optString("asr_base_url", "").trim());
-        if (obj.has("asr_api_key")) ed.putString("asr_api_key", obj.optString("asr_api_key", "").trim());
+        if (obj.has("asr_api_key")) {
+            String k = obj.optString("asr_api_key", "").trim();
+            String u = obj.has("asr_base_url") ? obj.optString("asr_base_url", "") : sp.getString("asr_base_url", "");
+            ed.putString("asr_api_key", k);
+            ed.putString("asr_key_origin", k.isEmpty() ? "" : normalizeEndpointOrigin(u));
+        }
         if (obj.has("asr_model")) ed.putString("asr_model", obj.optString("asr_model", "").trim());
 
         if (obj.has("text_proto")) ed.putString("an_proto", obj.optString("text_proto", PROTO_OPENAI).trim());
         if (obj.has("text_base_url")) ed.putString("an_base_url", obj.optString("text_base_url", "").trim());
-        if (obj.has("text_api_key")) ed.putString("an_api_key", obj.optString("text_api_key", "").trim());
+        if (obj.has("text_api_key")) {
+            String k = obj.optString("text_api_key", "").trim();
+            String u = obj.has("text_base_url") ? obj.optString("text_base_url", "") : sp.getString("an_base_url", "");
+            ed.putString("an_api_key", k);
+            ed.putString("an_key_origin", k.isEmpty() ? "" : normalizeEndpointOrigin(u));
+        }
         if (obj.has("text_model")) ed.putString("an_model", obj.optString("text_model", "").trim());
 
         if (obj.has("mm_proto")) ed.putString("mm_proto", obj.optString("mm_proto", PROTO_OPENAI).trim());
         if (obj.has("mm_base_url")) ed.putString("mm_base_url", obj.optString("mm_base_url", "").trim());
-        if (obj.has("mm_api_key")) ed.putString("mm_api_key", obj.optString("mm_api_key", "").trim());
+        if (obj.has("mm_api_key")) {
+            String k = obj.optString("mm_api_key", "").trim();
+            String u = obj.has("mm_base_url") ? obj.optString("mm_base_url", "") : sp.getString("mm_base_url", "");
+            ed.putString("mm_api_key", k);
+            ed.putString("mm_key_origin", k.isEmpty() ? "" : normalizeEndpointOrigin(u));
+        }
         if (obj.has("mm_model")) ed.putString("mm_model", obj.optString("mm_model", "").trim());
 
         if (obj.has("chat_share_analyzer")) ed.putBoolean("chat_share_analyzer", obj.optBoolean("chat_share_analyzer", true));
         if (obj.has("chat_proto")) ed.putString("chat_proto", obj.optString("chat_proto", PROTO_OPENAI).trim());
         if (obj.has("chat_base_url")) ed.putString("chat_base_url", obj.optString("chat_base_url", "").trim());
-        if (obj.has("chat_api_key")) ed.putString("chat_api_key", obj.optString("chat_api_key", "").trim());
+        if (obj.has("chat_api_key")) {
+            String k = obj.optString("chat_api_key", "").trim();
+            String u = obj.has("chat_base_url") ? obj.optString("chat_base_url", "") : sp.getString("chat_base_url", "");
+            ed.putString("chat_api_key", k);
+            ed.putString("chat_key_origin", k.isEmpty() ? "" : normalizeEndpointOrigin(u));
+        }
         if (obj.has("chat_model")) ed.putString("chat_model", obj.optString("chat_model", "").trim());
     }
 
@@ -359,10 +398,33 @@ public class PhonePrefs {
         sp.edit().putFloat("speaker_id_threshold", Math.max(0.30f, Math.min(0.68f, threshold))).apply();
     }
 
+    private String readBoundApiKey(String keyPref, String originPref, String baseUrl) {
+        String key = sp.getString(keyPref, "").trim();
+        String boundOrigin = sp.getString(originPref, "");
+        return isKeyBoundToEndpoint(boundOrigin, baseUrl, key) ? key : "";
+    }
+
+    private String resolveKeyForSave(String keyPref, String urlPref, String originPref, String newBaseUrl, String candidateKey) {
+        String k = candidateKey == null ? "" : candidateKey.trim();
+        if (k.isEmpty()) return "";
+        String newOrigin = normalizeEndpointOrigin(newBaseUrl);
+        if (newOrigin.isEmpty()) return "";
+
+        String oldKey = sp.getString(keyPref, "").trim();
+        String oldOrigin = sp.getString(originPref, "");
+        if (oldOrigin == null || oldOrigin.isEmpty()) {
+            oldOrigin = normalizeEndpointOrigin(sp.getString(urlPref, ""));
+        }
+        if (!oldKey.isEmpty() && k.equals(oldKey) && !oldOrigin.isEmpty() && !oldOrigin.equals(newOrigin)) {
+            return "";
+        }
+        return k;
+    }
+
     // --- Cloud ASR Config (only required when asr_engine == cloud; independent API key) ---
     public ModelConfig getAsrConfig() {
-        String key = sp.getString("asr_api_key", "");
         String base = sp.getString("asr_base_url", "");
+        String key = readBoundApiKey("asr_api_key", "asr_key_origin", base);
         return new ModelConfig(
                 PROTO_OPENAI,
                 base,
@@ -372,36 +434,44 @@ public class PhonePrefs {
     }
 
     public void saveAsrConfig(String baseUrl, String apiKey, String model) {
+        String cleanBase = baseUrl == null ? "" : baseUrl.trim();
+        String cleanKey = resolveKeyForSave("asr_api_key", "asr_base_url", "asr_key_origin", cleanBase, apiKey);
         sp.edit()
-                .putString("asr_base_url", baseUrl == null ? "" : baseUrl.trim())
-                .putString("asr_api_key", apiKey == null ? "" : apiKey.trim())
+                .putString("asr_base_url", cleanBase)
+                .putString("asr_api_key", cleanKey)
+                .putString("asr_key_origin", cleanKey.isEmpty() ? "" : normalizeEndpointOrigin(cleanBase))
                 .putString("asr_model", model == null ? "" : model.trim())
                 .apply();
     }
 
     // --- Text Analyzer LLM Config (Mode 1: ASR + Text LLM, also default for Daily Overview & Chat) ---
     public ModelConfig getTextAnalyzerConfig() {
+        String base = sp.getString("an_base_url", "");
+        String key = readBoundApiKey("an_api_key", "an_key_origin", base);
         return new ModelConfig(
                 sp.getString("an_proto", PROTO_OPENAI),
-                sp.getString("an_base_url", ""),
-                sp.getString("an_api_key", ""),
+                base,
+                key,
                 sp.getString("an_model", "")
         );
     }
 
     public void saveTextAnalyzerConfig(String proto, String baseUrl, String apiKey, String model) {
+        String cleanBase = baseUrl == null ? "" : baseUrl.trim();
+        String cleanKey = resolveKeyForSave("an_api_key", "an_base_url", "an_key_origin", cleanBase, apiKey);
         sp.edit()
                 .putString("an_proto", proto)
-                .putString("an_base_url", baseUrl == null ? "" : baseUrl.trim())
-                .putString("an_api_key", apiKey == null ? "" : apiKey.trim())
+                .putString("an_base_url", cleanBase)
+                .putString("an_api_key", cleanKey)
+                .putString("an_key_origin", cleanKey.isEmpty() ? "" : normalizeEndpointOrigin(cleanBase))
                 .putString("an_model", model == null ? "" : model.trim())
                 .apply();
     }
 
     // --- Dedicated Multimodal Audio-Direct LLM Config (Mode 2: Direct Audio Upload; independent API key) ---
     public ModelConfig getMultimodalConfig() {
-        String key = sp.getString("mm_api_key", "");
         String base = sp.getString("mm_base_url", "");
+        String key = readBoundApiKey("mm_api_key", "mm_key_origin", base);
         return new ModelConfig(
                 sp.getString("mm_proto", PROTO_OPENAI),
                 base,
@@ -411,10 +481,13 @@ public class PhonePrefs {
     }
 
     public void saveMultimodalConfig(String proto, String baseUrl, String apiKey, String model) {
+        String cleanBase = baseUrl == null ? "" : baseUrl.trim();
+        String cleanKey = resolveKeyForSave("mm_api_key", "mm_base_url", "mm_key_origin", cleanBase, apiKey);
         sp.edit()
                 .putString("mm_proto", proto)
-                .putString("mm_base_url", baseUrl == null ? "" : baseUrl.trim())
-                .putString("mm_api_key", apiKey == null ? "" : apiKey.trim())
+                .putString("mm_base_url", cleanBase)
+                .putString("mm_api_key", cleanKey)
+                .putString("mm_key_origin", cleanKey.isEmpty() ? "" : normalizeEndpointOrigin(cleanBase))
                 .putString("mm_model", model == null ? "" : model.trim())
                 .apply();
     }
@@ -442,23 +515,32 @@ public class PhonePrefs {
         sp.edit().putBoolean("chat_share_analyzer", share).apply();
     }
 
-    public ModelConfig getChatConfig() {
-        if (isChatSharingAnalyzer()) {
-            return getTextAnalyzerConfig();
-        }
+    public ModelConfig getStandaloneChatConfig() {
+        String base = sp.getString("chat_base_url", "");
+        String key = readBoundApiKey("chat_api_key", "chat_key_origin", base);
         return new ModelConfig(
                 sp.getString("chat_proto", PROTO_OPENAI),
-                sp.getString("chat_base_url", ""),
-                sp.getString("chat_api_key", ""),
+                base,
+                key,
                 sp.getString("chat_model", "")
         );
     }
 
+    public ModelConfig getChatConfig() {
+        if (isChatSharingAnalyzer()) {
+            return getTextAnalyzerConfig();
+        }
+        return getStandaloneChatConfig();
+    }
+
     public void saveChatConfig(String proto, String baseUrl, String apiKey, String model) {
+        String cleanBase = baseUrl == null ? "" : baseUrl.trim();
+        String cleanKey = resolveKeyForSave("chat_api_key", "chat_base_url", "chat_key_origin", cleanBase, apiKey);
         sp.edit()
                 .putString("chat_proto", proto)
-                .putString("chat_base_url", baseUrl == null ? "" : baseUrl.trim())
-                .putString("chat_api_key", apiKey == null ? "" : apiKey.trim())
+                .putString("chat_base_url", cleanBase)
+                .putString("chat_api_key", cleanKey)
+                .putString("chat_key_origin", cleanKey.isEmpty() ? "" : normalizeEndpointOrigin(cleanBase))
                 .putString("chat_model", model == null ? "" : model.trim())
                 .apply();
     }

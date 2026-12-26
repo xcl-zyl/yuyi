@@ -261,8 +261,7 @@ public class WatchSyncManager {
                 sleepQuiet(120L);
             }
 
-            StatFs sf = new StatFs(ctx.getFilesDir().getAbsolutePath());
-            int cleaned = db.cleanupExpiredUploaded(prefs.getRetentionDays(), sf.getAvailableBytes());
+            int cleaned = db.cleanupExpiredUploaded(prefs.getRetentionDays(), ctx.getFilesDir());
             String msg = uploadedNow > 0
                     ? ("已传 " + uploadedNow + " 段" + (handedOffToLan ? "(Wi-Fi)" : "") + (cleaned > 0 ? " · 清 " + cleaned + " 段" : ""))
                     : "已连接 · 状态已同步";
@@ -503,8 +502,7 @@ public class WatchSyncManager {
             io.flush();
             sleepQuiet(160L);
 
-            StatFs sf = new StatFs(ctx.getFilesDir().getAbsolutePath());
-            int cleaned = db.cleanupExpiredUploaded(prefs.getRetentionDays(), sf.getAvailableBytes());
+            int cleaned = db.cleanupExpiredUploaded(prefs.getRetentionDays(), ctx.getFilesDir());
             String summary = uploadedThisRun > 0
                     ? ("已传 " + uploadedThisRun + " 段" + (usedLan ? "(Wi-Fi)" : "") + (cleaned > 0 ? " · 清 " + cleaned + " 段" : ""))
                     : "已连接 · 状态已同步";

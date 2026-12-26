@@ -135,12 +135,64 @@ public class AnalysisPipeline {
         return allowCloud && prefs.getAsrConfig().isReady();
     }
 
+    public interface ChunkPageFetcher {
+        List<YuyiDb.AudioChunk> fetchAfter(Long afterStartMs, String afterChunkId, int limit);
+    }
+
+    public interface ChunkWorkConsumer {
+        boolean process(YuyiDb.AudioChunk chunk, int indexInPage, int pageSize);
+    }
+
+    public static final class BatchStats {
+        public int processed;
+        public int succeeded;
+        public int failed;
+        public boolean cancelled;
+    }
+
+    /**
+     * Pages strictly forward using the (start_ms, chunk_id) keyset cursor so permanently failing
+     * chunks in an earlier page never block later chunks (e.g. #41+) from being attempted.
+     */
+    public static BatchStats drainKeysetQueue(
+            int pageSize, int maxPages, AtomicBoolean cancelFlag,
+            ChunkPageFetcher fetcher, ChunkWorkConsumer consumer) {
+        BatchStats stats = new BatchStats();
+        Long cursorStartMs = null;
+        String cursorChunkId = null;
+
+        for (int pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+            List<YuyiDb.AudioChunk> page = fetcher.fetchAfter(cursorStartMs, cursorChunkId, pageSize);
+            if (page == null || page.isEmpty()) {
+                break;
+            }
+            int size = page.size();
+            for (int i = 0; i < size; i++) {
+                if (cancelFlag != null && cancelFlag.get()) {
+                    stats.cancelled = true;
+                    return stats;
+                }
+                YuyiDb.AudioChunk ch = page.get(i);
+                cursorStartMs = ch.startMs;
+                cursorChunkId = ch.chunkId;
+                boolean ok = consumer.process(ch, i, size);
+                stats.processed++;
+                if (ok) {
+                    stats.succeeded++;
+                } else {
+                    stats.failed++;
+                }
+            }
+        }
+        return stats;
+    }
+
     /**
      * Background entry after watch sync:
      * - auto_local_asr defaults ON (runs on-device SenseVoice only, audio stays local).
      * - auto_cloud_analyze defaults OFF (no cloud LLM/ASR/multimodal upload until toggled ON).
-     * Processes pending chunks first across batches so new recordings are never starved behind
-     * un-summarized 'transcribed' rows.
+     * Pages strictly forward via (start_ms, chunk_id) keyset cursor so failing or un-summarized
+     * rows never starve newer recordings.
      */
     public void enqueueAutoSync() {
         boolean allowLocal = prefs.isAutoLocalAsrEnabled();
@@ -151,52 +203,70 @@ public class AnalysisPipeline {
         executor.submit(() -> {
             ensureBootRecovery();
             cancelFlag.set(false);
-            Set<String> seenInRun = new HashSet<>();
-            int processedCount = 0;
+            int totalProcessed = 0;
+            int totalFailed = 0;
 
-            for (int batchIdx = 0; batchIdx < 25; batchIdx++) {
-                boolean localNow = prefs.isAutoLocalAsrEnabled();
-                boolean cloudNow = prefs.isAutoCloudAnalyzeEnabled();
-                if (!localNow && !cloudNow) break;
-
-                List<YuyiDb.AudioChunk> candidates = new ArrayList<>();
-                boolean doingCloudPass = false;
-                if (canProcessPendingNow(localNow, cloudNow)) {
-                    for (YuyiDb.AudioChunk ch : db.getPendingAnalysisChunks(40)) {
-                        if (!seenInRun.contains(ch.chunkId)) candidates.add(ch);
-                    }
-                }
-                if (candidates.isEmpty()
-                        && cloudNow
-                        && !PhonePrefs.ANALYSIS_MODE_MULTIMODAL.equals(prefs.getAnalysisMode())
-                        && prefs.getTextAnalyzerConfig().isReady()) {
-                    doingCloudPass = true;
-                    for (YuyiDb.AudioChunk ch : db.getTranscribedChunks(40)) {
-                        if (!seenInRun.contains(ch.chunkId)) candidates.add(ch);
-                    }
-                }
-                if (candidates.isEmpty()) break;
-
-                int batchTotal = candidates.size();
-                String title = (doingCloudPass || cloudNow) ? "正在离线转写与 AI 分析" : "正在本地离线转写";
-                for (int i = 0; i < batchTotal; i++) {
-                    if (cancelFlag.get()) {
-                        updateProgress(false, false, "已停止后台处理",
-                                "已完成 " + processedCount + " 段", processedCount, processedCount, 0);
-                        return;
-                    }
-                    YuyiDb.AudioChunk ch = candidates.get(i);
-                    seenInRun.add(ch.chunkId);
-                    updateProgress(true, false, title,
-                            "处理第 " + (i + 1) + " / " + batchTotal + " 段 (" + YuyiProtocol.hhmm(ch.startMs) + ")",
-                            i, batchTotal, 0);
-                    processSingleChunk(ch, prefs.isAutoCloudAnalyzeEnabled());
-                    processedCount++;
+            if (canProcessPendingNow(prefs.isAutoLocalAsrEnabled(), prefs.isAutoCloudAnalyzeEnabled())) {
+                BatchStats pendingStats = drainKeysetQueue(40, 50, cancelFlag,
+                        (afterMs, afterId, limit) -> {
+                            boolean localNow = prefs.isAutoLocalAsrEnabled();
+                            boolean cloudNow = prefs.isAutoCloudAnalyzeEnabled();
+                            if (!canProcessPendingNow(localNow, cloudNow)) {
+                                return new ArrayList<>();
+                            }
+                            return db.getPendingAnalysisChunksAfter(afterMs, afterId, limit);
+                        },
+                        (ch, idx, pageSize) -> {
+                            boolean cloudNow = prefs.isAutoCloudAnalyzeEnabled();
+                            updateProgress(true, false, cloudNow ? "正在离线转写与 AI 分析" : "正在本地离线转写",
+                                    "处理第 " + (idx + 1) + " / " + pageSize + " 段 (" + YuyiProtocol.hhmm(ch.startMs) + ")",
+                                    idx, pageSize, 0);
+                            return processChunkAndCheckOk(ch, cloudNow);
+                        });
+                totalProcessed += pendingStats.processed;
+                totalFailed += pendingStats.failed;
+                if (pendingStats.cancelled) {
+                    updateProgress(false, false, "已停止后台处理",
+                            "已完成 " + totalProcessed + " 段", totalProcessed, totalProcessed, 0);
+                    return;
                 }
             }
-            if (processedCount > 0) {
-                updateProgress(false, true, prefs.isAutoCloudAnalyzeEnabled() ? "自动分析已完成" : "本地离线转写已完成",
-                        "共处理 " + processedCount + " 段录音", processedCount, processedCount, 0);
+
+            if (prefs.isAutoCloudAnalyzeEnabled()
+                    && !PhonePrefs.ANALYSIS_MODE_MULTIMODAL.equals(prefs.getAnalysisMode())
+                    && prefs.getTextAnalyzerConfig().isReady()) {
+                BatchStats cloudStats = drainKeysetQueue(40, 50, cancelFlag,
+                        (afterMs, afterId, limit) -> {
+                            if (!prefs.isAutoCloudAnalyzeEnabled()
+                                    || PhonePrefs.ANALYSIS_MODE_MULTIMODAL.equals(prefs.getAnalysisMode())
+                                    || !prefs.getTextAnalyzerConfig().isReady()) {
+                                return new ArrayList<>();
+                            }
+                            return db.getTranscribedChunksAfter(afterMs, afterId, limit);
+                        },
+                        (ch, idx, pageSize) -> {
+                            updateProgress(true, false, "正在离线转写与 AI 分析",
+                                    "总结第 " + (idx + 1) + " / " + pageSize + " 段 (" + YuyiProtocol.hhmm(ch.startMs) + ")",
+                                    idx, pageSize, 0);
+                            return processChunkAndCheckOk(ch, prefs.isAutoCloudAnalyzeEnabled());
+                        });
+                totalProcessed += cloudStats.processed;
+                totalFailed += cloudStats.failed;
+                if (cloudStats.cancelled) {
+                    updateProgress(false, false, "已停止后台处理",
+                            "已完成 " + totalProcessed + " 段", totalProcessed, totalProcessed, 0);
+                    return;
+                }
+            }
+
+            if (totalProcessed > 0) {
+                int okCount = totalProcessed - totalFailed;
+                String detail = totalFailed > 0
+                        ? ("共处理 " + totalProcessed + " 段（成功 " + okCount + " · 失败 " + totalFailed + "）")
+                        : ("共处理 " + totalProcessed + " 段录音");
+                updateProgress(false, totalFailed == 0,
+                        prefs.isAutoCloudAnalyzeEnabled() ? "自动分析已完成" : "本地离线转写已完成",
+                        detail, totalProcessed, totalProcessed, 0);
             }
         });
     }
@@ -227,6 +297,7 @@ public class AnalysisPipeline {
                 }
                 if (targets.isEmpty()) return;
                 int total = targets.size();
+                int failed = 0;
                 for (int i = 0; i < total; i++) {
                     if (cancelFlag.get()) {
                         updateProgress(false, false, "已停止批量分析", "已完成 " + i + " / " + total + " 段", i, total, 0);
@@ -236,41 +307,48 @@ public class AnalysisPipeline {
                     updateProgress(true, false, allowCloud ? "正在转写与 AI 分析" : "正在本地离线转写",
                             "处理第 " + (i + 1) + " / " + total + " 段 (" + YuyiProtocol.hhmm(ch.startMs) + ")",
                             i, total, 0);
-                    processSingleChunk(ch, allowCloud || prefs.isAutoCloudAnalyzeEnabled());
+                    if (!processChunkAndCheckOk(ch, allowCloud || prefs.isAutoCloudAnalyzeEnabled())) {
+                        failed++;
+                    }
                 }
-                updateProgress(false, true, "批量分析已完成", "共处理 " + total + " 段录音", total, total, 0);
+                int okCount = total - failed;
+                String detail = failed > 0
+                        ? ("共处理 " + total + " 段（成功 " + okCount + " · 失败 " + failed + "）")
+                        : ("共处理 " + total + " 段录音");
+                updateProgress(false, failed == 0, "批量分析已完成", detail, total, total, 0);
                 return;
             }
 
-            Set<String> seenInRun = new HashSet<>();
-            int processedCount = 0;
-            for (int batchIdx = 0; batchIdx < 25; batchIdx++) {
-                boolean includeTranscribed = allowCloud && canRunCloudSummaryNow();
-                List<YuyiDb.AudioChunk> batch = new ArrayList<>();
-                for (YuyiDb.AudioChunk ch : db.getRetryableChunks(40, includeTranscribed)) {
-                    if (!seenInRun.contains(ch.chunkId)) batch.add(ch);
-                }
-                if (batch.isEmpty()) break;
-                int total = batch.size();
-                for (int i = 0; i < total; i++) {
-                    if (cancelFlag.get()) {
-                        updateProgress(false, false, "已停止批量分析",
-                                "已完成 " + processedCount + " 段", processedCount, processedCount, 0);
-                        return;
-                    }
-                    YuyiDb.AudioChunk ch = batch.get(i);
-                    seenInRun.add(ch.chunkId);
-                    updateProgress(true, false, allowCloud ? "正在转写与 AI 分析" : "正在本地离线转写",
-                            "处理第 " + (i + 1) + " / " + total + " 段 (" + YuyiProtocol.hhmm(ch.startMs) + ")",
-                            i, total, 0);
-                    processSingleChunk(ch, allowCloud || prefs.isAutoCloudAnalyzeEnabled());
-                    processedCount++;
-                }
+            BatchStats stats = drainKeysetQueue(40, 50, cancelFlag,
+                    (afterMs, afterId, limit) -> {
+                        boolean includeTranscribed = allowCloud && canRunCloudSummaryNow();
+                        return db.getRetryableChunksAfter(afterMs, afterId, limit, includeTranscribed);
+                    },
+                    (ch, idx, pageSize) -> {
+                        updateProgress(true, false, allowCloud ? "正在转写与 AI 分析" : "正在本地离线转写",
+                                "处理第 " + (idx + 1) + " / " + pageSize + " 段 (" + YuyiProtocol.hhmm(ch.startMs) + ")",
+                                idx, pageSize, 0);
+                        return processChunkAndCheckOk(ch, allowCloud || prefs.isAutoCloudAnalyzeEnabled());
+                    });
+
+            if (stats.cancelled) {
+                updateProgress(false, false, "已停止批量分析",
+                        "已完成 " + stats.processed + " 段", stats.processed, stats.processed, 0);
+                return;
             }
-            if (processedCount > 0) {
-                updateProgress(false, true, "批量分析已完成", "共处理 " + processedCount + " 段录音", processedCount, processedCount, 0);
+            if (stats.processed > 0) {
+                String detail = stats.failed > 0
+                        ? ("共处理 " + stats.processed + " 段（成功 " + stats.succeeded + " · 失败 " + stats.failed + "）")
+                        : ("共处理 " + stats.processed + " 段录音");
+                updateProgress(false, stats.failed == 0, "批量分析已完成", detail, stats.processed, stats.processed, 0);
             }
         });
+    }
+
+    private boolean processChunkAndCheckOk(YuyiDb.AudioChunk ch, boolean allowCloud) {
+        processSingleChunk(ch, allowCloud);
+        YuyiDb.AudioChunk after = db.getChunkById(ch.chunkId);
+        return after == null || !"error".equals(after.analysisStatus);
     }
 
     public void reanalyzeChunk(String chunkId) {

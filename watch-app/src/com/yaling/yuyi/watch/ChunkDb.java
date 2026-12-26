@@ -5,6 +5,7 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
+import android.os.StatFs;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -147,49 +148,125 @@ public class ChunkDb extends SQLiteOpenHelper {
         getWritableDatabase().delete("chunks", "chunk_id = ?", new String[]{chunkId});
     }
 
-    public synchronized int cleanupExpiredUploaded(int retentionDays, long freeBytesAvailable) {
-        long cutoff = System.currentTimeMillis() - Math.max(1, retentionDays) * 86400000L;
-        int deleted = 0;
+    public static final long EMERGENCY_FREE_FLOOR_BYTES = 200L * 1024 * 1024;
+    public static final long EMERGENCY_HEADROOM_BYTES = 100L * 1024 * 1024;
 
-        // Primary rule: strictly delete ONLY chunks older than retentionDays AND uploaded == 1
-        try (Cursor c = getReadableDatabase().query(
-                "chunks", new String[]{"chunk_id", "file_path"},
-                "uploaded = 1 AND start_ms < ?",
-                new String[]{String.valueOf(cutoff)},
-                null, null, "start_ms ASC")) {
-            while (c.moveToNext()) {
-                String id = c.getString(0);
-                String path = c.getString(1);
-                File f = new File(path);
-                if (!f.exists() || f.delete()) {
-                    deleteRow(id);
+    public static final class StoredChunkRef {
+        public final String chunkId;
+        public final String filePath;
+        public final long sizeBytes;
+
+        public StoredChunkRef(String chunkId, String filePath, long sizeBytes) {
+            this.chunkId = chunkId;
+            this.filePath = filePath;
+            this.sizeBytes = Math.max(0L, sizeBytes);
+        }
+    }
+
+    public interface FreeSpaceProvider {
+        long getFreeBytes();
+    }
+
+    public interface CleanupOps {
+        List<StoredChunkRef> listExpiredUploaded(long cutoffMs);
+        List<StoredChunkRef> listAllUploadedOldestFirst();
+        boolean deleteChunkFileAndRow(StoredChunkRef ref);
+    }
+
+    /**
+     * Two-phase cleanup:
+     * 1) Delete uploaded chunks older than cutoffMs.
+     * 2) Re-query live free storage AFTER phase 1; only prune within-retention uploaded chunks
+     *    if available space is still below EMERGENCY_FREE_FLOOR_BYTES (200 MB).
+     */
+    public static int executeTwoPhaseCleanup(long cutoffMs, FreeSpaceProvider freeSpaceAfterExpired, CleanupOps ops) {
+        int deleted = 0;
+        for (StoredChunkRef ref : ops.listExpiredUploaded(cutoffMs)) {
+            if (ops.deleteChunkFileAndRow(ref)) {
+                deleted++;
+            }
+        }
+
+        long freeNow = freeSpaceAfterExpired != null ? freeSpaceAfterExpired.getFreeBytes() : 0L;
+        if (freeNow > 0 && freeNow < EMERGENCY_FREE_FLOOR_BYTES) {
+            long needToFree = EMERGENCY_FREE_FLOOR_BYTES - freeNow + EMERGENCY_HEADROOM_BYTES;
+            long freed = 0L;
+            for (StoredChunkRef ref : ops.listAllUploadedOldestFirst()) {
+                if (freed >= needToFree) break;
+                if (ops.deleteChunkFileAndRow(ref)) {
+                    freed += ref.sizeBytes;
                     deleted++;
                 }
             }
         }
+        return deleted;
+    }
 
-        // Emergency safety valve: if watch storage < 200 MB, prune oldest uploaded chunks first
-        long emergencyFloor = 200L * 1024 * 1024;
-        if (freeBytesAvailable > 0 && freeBytesAvailable < emergencyFloor) {
-            long needToFree = emergencyFloor - freeBytesAvailable + 100L * 1024 * 1024;
-            long freed = 0;
-            try (Cursor c = getReadableDatabase().query(
-                    "chunks", new String[]{"chunk_id", "file_path", "size_bytes"},
-                    "uploaded = 1", null, null, null, "start_ms ASC")) {
-                while (c.moveToNext() && freed < needToFree) {
-                    String id = c.getString(0);
-                    String path = c.getString(1);
-                    long sz = c.getLong(2);
-                    File f = new File(path);
-                    if (!f.exists() || f.delete()) {
-                        deleteRow(id);
-                        freed += sz;
-                        deleted++;
+    public synchronized int cleanupExpiredUploaded(int retentionDays, File storageDir) {
+        return cleanupExpiredUploadedInternal(retentionDays, () -> {
+            try {
+                if (storageDir != null && storageDir.exists()) {
+                    return new StatFs(storageDir.getAbsolutePath()).getAvailableBytes();
+                }
+            } catch (Throwable ignored) {
+            }
+            return 0L;
+        }, null);
+    }
+
+    public synchronized int cleanupExpiredUploaded(int retentionDays, long freeBytesAvailable) {
+        final long[] phase1Freed = {0L};
+        return cleanupExpiredUploadedInternal(
+                retentionDays,
+                () -> freeBytesAvailable > 0 ? (freeBytesAvailable + phase1Freed[0]) : 0L,
+                phase1Freed);
+    }
+
+    private int cleanupExpiredUploadedInternal(int retentionDays, FreeSpaceProvider freeSpaceAfterExpired, long[] phase1Freed) {
+        long cutoff = System.currentTimeMillis() - Math.max(1, retentionDays) * 86400000L;
+        return executeTwoPhaseCleanup(cutoff, freeSpaceAfterExpired, new CleanupOps() {
+            @Override
+            public List<StoredChunkRef> listExpiredUploaded(long cutoffMs) {
+                List<StoredChunkRef> refs = new ArrayList<>();
+                try (Cursor c = getReadableDatabase().query(
+                        "chunks", new String[]{"chunk_id", "file_path", "size_bytes"},
+                        "uploaded = 1 AND start_ms < ?",
+                        new String[]{String.valueOf(cutoffMs)},
+                        null, null, "start_ms ASC")) {
+                    while (c.moveToNext()) {
+                        refs.add(new StoredChunkRef(c.getString(0), c.getString(1), c.getLong(2)));
                     }
                 }
+                return refs;
             }
-        }
-        return deleted;
+
+            @Override
+            public List<StoredChunkRef> listAllUploadedOldestFirst() {
+                List<StoredChunkRef> refs = new ArrayList<>();
+                try (Cursor c = getReadableDatabase().query(
+                        "chunks", new String[]{"chunk_id", "file_path", "size_bytes"},
+                        "uploaded = 1", null, null, null, "start_ms ASC")) {
+                    while (c.moveToNext()) {
+                        refs.add(new StoredChunkRef(c.getString(0), c.getString(1), c.getLong(2)));
+                    }
+                }
+                return refs;
+            }
+
+            @Override
+            public boolean deleteChunkFileAndRow(StoredChunkRef ref) {
+                File f = new File(ref.filePath);
+                long fileBytes = f.exists() ? f.length() : 0L;
+                if (!f.exists() || f.delete()) {
+                    deleteRow(ref.chunkId);
+                    if (phase1Freed != null) {
+                        phase1Freed[0] += Math.max(fileBytes, ref.sizeBytes);
+                    }
+                    return true;
+                }
+                return false;
+            }
+        });
     }
 
     public synchronized Stats getStats() {

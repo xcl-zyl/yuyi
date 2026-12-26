@@ -18,7 +18,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -120,6 +122,13 @@ public class SettingsView extends LinearLayout {
     private float selectedSpeakerThresh = 0.45f;
     private volatile boolean downloadingSpeakerModel = false;
     private AtomicBoolean speakerDlCancel;
+
+    private static final int SLOT_TEXT = 0;
+    private static final int SLOT_MM = 1;
+    private static final int SLOT_CHAT = 2;
+    private static final int SLOT_ASR = 3;
+    private final String[] keyBoundOrigins = new String[]{"", "", "", ""};
+    private boolean suppressKeyWatch = false;
 
     public SettingsView(Context ctx, AppleTheme theme, Callbacks callbacks) {
         super(ctx);
@@ -423,11 +432,12 @@ public class SettingsView extends LinearLayout {
         cloudAsrBox.setOrientation(VERTICAL);
         addActionRow(cloudAsrBox, "选择云端 ASR 厂商模板", "预设 ›", theme.blue, () ->
                 pickPreset(PhonePrefs.ASR_PRESETS, p ->
-                        applyPresetEndpoint(etAsrUrl, etAsrKey, etAsrModel, p)));
+                        applyPresetEndpoint(SLOT_ASR, etAsrUrl, etAsrKey, etAsrModel, p)));
         cloudAsrBox.addView(AppleUiKit.hairline(ctx, theme, 14));
         etAsrUrl = addInputRow(cloudAsrBox, "Base URL", "https://api.openai.com/v1", false);
         cloudAsrBox.addView(AppleUiKit.hairline(ctx, theme, 14));
         etAsrKey = addInputRow(cloudAsrBox, "API Key", "填写云端 ASR 专用密钥", true);
+        attachKeyOriginWatcher(SLOT_ASR, etAsrUrl, etAsrKey);
         cloudAsrBox.addView(AppleUiKit.hairline(ctx, theme, 14));
         etAsrModel = addInputRow(cloudAsrBox, "模型名", "如 whisper-1 / SenseVoiceSmall", false);
         gAsr.addView(cloudAsrBox);
@@ -441,7 +451,7 @@ public class SettingsView extends LinearLayout {
                 pickPreset(PhonePrefs.LLM_PRESETS, p -> {
                     textProto = p.protocol;
                     tvTextProto.setText(protoLabel(textProto) + " ▾");
-                    applyPresetEndpoint(etTextUrl, etTextKey, etTextModel, p);
+                    applyPresetEndpoint(SLOT_TEXT, etTextUrl, etTextKey, etTextModel, p);
                 }));
         gText.addView(AppleUiKit.hairline(ctx, theme, 14));
         tvTextProto = addActionRow(gText, "接口协议", "OpenAI 兼容 ▾", theme.labelSecondary, () -> cycleProto(0));
@@ -449,11 +459,12 @@ public class SettingsView extends LinearLayout {
         etTextUrl = addInputRow(gText, "Base URL", "https://api.deepseek.com/v1", false);
         gText.addView(AppleUiKit.hairline(ctx, theme, 14));
         etTextKey = addInputRow(gText, "API Key", "填写文本总结模型密钥", true);
+        attachKeyOriginWatcher(SLOT_TEXT, etTextUrl, etTextKey);
         gText.addView(AppleUiKit.hairline(ctx, theme, 14));
         etTextModel = addInputRow(gText, "模型名", "如 deepseek-chat / gpt-4o-mini", false);
         gText.addView(AppleUiKit.hairline(ctx, theme, 14));
-        gText.addView(makeModelTestRow(() -> fetchAndPickModel(textProto, etTextUrl, etTextKey, etTextModel),
-                () -> testModel(textProto, etTextUrl, etTextKey, etTextModel)));
+        gText.addView(makeModelTestRow(() -> fetchAndPickModel(SLOT_TEXT, textProto, etTextUrl, etTextKey, etTextModel),
+                () -> testModel(SLOT_TEXT, textProto, etTextUrl, etTextKey, etTextModel)));
         mode1Wrapper.addView(gText);
 
         body.addView(mode1Wrapper);
@@ -467,7 +478,7 @@ public class SettingsView extends LinearLayout {
                 pickPreset(PhonePrefs.MULTIMODAL_PRESETS, p -> {
                     mmProto = p.protocol;
                     tvMmProto.setText(protoLabel(mmProto) + " ▾");
-                    applyPresetEndpoint(etMmUrl, etMmKey, etMmModel, p);
+                    applyPresetEndpoint(SLOT_MM, etMmUrl, etMmKey, etMmModel, p);
                 }));
         gMm.addView(AppleUiKit.hairline(ctx, theme, 14));
         tvMmProto = addActionRow(gMm, "接口协议", "OpenAI 兼容 ▾", theme.labelSecondary, () -> cycleProto(1));
@@ -475,6 +486,7 @@ public class SettingsView extends LinearLayout {
         etMmUrl = addInputRow(gMm, "Base URL", "https://generativelanguage.googleapis.com/v1beta", false);
         gMm.addView(AppleUiKit.hairline(ctx, theme, 14));
         etMmKey = addInputRow(gMm, "API Key", "填写多模态模型专用密钥", true);
+        attachKeyOriginWatcher(SLOT_MM, etMmUrl, etMmKey);
         gMm.addView(AppleUiKit.hairline(ctx, theme, 14));
         etMmModel = addInputRow(gMm, "模型名", "如 gemini-2.5-flash / gpt-4o-audio-preview", false);
         gMm.addView(AppleUiKit.hairline(ctx, theme, 14));
@@ -487,8 +499,8 @@ public class SettingsView extends LinearLayout {
         tvMmNote.setLineSpacing(dp(2), 1f);
         gMm.addView(tvMmNote);
 
-        gMm.addView(makeModelTestRow(() -> fetchAndPickModel(mmProto, etMmUrl, etMmKey, etMmModel),
-                () -> testModel(mmProto, etMmUrl, etMmKey, etMmModel)));
+        gMm.addView(makeModelTestRow(() -> fetchAndPickModel(SLOT_MM, mmProto, etMmUrl, etMmKey, etMmModel),
+                () -> testModel(SLOT_MM, mmProto, etMmUrl, etMmKey, etMmModel)));
         mode2Wrapper.addView(gMm);
         body.addView(mode2Wrapper);
 
@@ -505,7 +517,7 @@ public class SettingsView extends LinearLayout {
                 pickPreset(PhonePrefs.LLM_PRESETS, p -> {
                     chatProto = p.protocol;
                     tvChatProto.setText(protoLabel(chatProto) + " ▾");
-                    applyPresetEndpoint(etChatUrl, etChatKey, etChatModel, p);
+                    applyPresetEndpoint(SLOT_CHAT, etChatUrl, etChatKey, etChatModel, p);
                 }));
         chatCustomBox.addView(AppleUiKit.hairline(ctx, theme, 14));
         tvChatProto = addActionRow(chatCustomBox, "接口协议", "OpenAI 兼容 ▾", theme.labelSecondary, () -> cycleProto(2));
@@ -513,6 +525,7 @@ public class SettingsView extends LinearLayout {
         etChatUrl = addInputRow(chatCustomBox, "Base URL", "https://api.deepseek.com/v1", false);
         chatCustomBox.addView(AppleUiKit.hairline(ctx, theme, 14));
         etChatKey = addInputRow(chatCustomBox, "API Key", "填写对话模型密钥", true);
+        attachKeyOriginWatcher(SLOT_CHAT, etChatUrl, etChatKey);
         chatCustomBox.addView(AppleUiKit.hairline(ctx, theme, 14));
         etChatModel = addInputRow(chatCustomBox, "模型名", "如 deepseek-chat / gpt-4o-mini", false);
         gChat.addView(chatCustomBox);
@@ -782,34 +795,43 @@ public class SettingsView extends LinearLayout {
         selectedSpeakerThresh = prefs.getSpeakerThreshold();
         refreshSpeakerStatus();
 
-        PhonePrefs.ModelConfig asr = prefs.getAsrConfig();
-        etAsrUrl.setText(asr.baseUrl);
-        etAsrKey.setText(asr.apiKey);
-        etAsrModel.setText(asr.model);
+        suppressKeyWatch = true;
+        try {
+            PhonePrefs.ModelConfig asr = prefs.getAsrConfig();
+            etAsrUrl.setText(asr.baseUrl);
+            etAsrKey.setText(asr.apiKey);
+            etAsrModel.setText(asr.model);
+            keyBoundOrigins[SLOT_ASR] = asr.apiKey.isEmpty() ? "" : PhonePrefs.normalizeEndpointOrigin(asr.baseUrl);
 
-        PhonePrefs.ModelConfig txt = prefs.getTextAnalyzerConfig();
-        textProto = txt.protocol;
-        tvTextProto.setText(protoLabel(textProto) + " ▾");
-        etTextUrl.setText(txt.baseUrl);
-        etTextKey.setText(txt.apiKey);
-        etTextModel.setText(txt.model);
+            PhonePrefs.ModelConfig txt = prefs.getTextAnalyzerConfig();
+            textProto = txt.protocol;
+            tvTextProto.setText(protoLabel(textProto) + " ▾");
+            etTextUrl.setText(txt.baseUrl);
+            etTextKey.setText(txt.apiKey);
+            etTextModel.setText(txt.model);
+            keyBoundOrigins[SLOT_TEXT] = txt.apiKey.isEmpty() ? "" : PhonePrefs.normalizeEndpointOrigin(txt.baseUrl);
 
-        PhonePrefs.ModelConfig mm = prefs.getMultimodalConfig();
-        mmProto = mm.protocol;
-        tvMmProto.setText(protoLabel(mmProto) + " ▾");
-        etMmUrl.setText(mm.baseUrl);
-        etMmKey.setText(mm.apiKey);
-        etMmModel.setText(mm.model);
+            PhonePrefs.ModelConfig mm = prefs.getMultimodalConfig();
+            mmProto = mm.protocol;
+            tvMmProto.setText(protoLabel(mmProto) + " ▾");
+            etMmUrl.setText(mm.baseUrl);
+            etMmKey.setText(mm.apiKey);
+            etMmModel.setText(mm.model);
+            keyBoundOrigins[SLOT_MM] = mm.apiKey.isEmpty() ? "" : PhonePrefs.normalizeEndpointOrigin(mm.baseUrl);
 
-        boolean share = prefs.isChatSharingAnalyzer();
-        swShareChat.setChecked(share);
-        chatCustomBox.setVisibility(share ? GONE : VISIBLE);
-        PhonePrefs.ModelConfig ch = prefs.getChatConfig();
-        chatProto = ch.protocol;
-        tvChatProto.setText(protoLabel(chatProto) + " ▾");
-        etChatUrl.setText(ch.baseUrl);
-        etChatKey.setText(ch.apiKey);
-        etChatModel.setText(ch.model);
+            boolean share = prefs.isChatSharingAnalyzer();
+            swShareChat.setChecked(share);
+            chatCustomBox.setVisibility(share ? GONE : VISIBLE);
+            PhonePrefs.ModelConfig ch = prefs.getStandaloneChatConfig();
+            chatProto = ch.protocol;
+            tvChatProto.setText(protoLabel(chatProto) + " ▾");
+            etChatUrl.setText(ch.baseUrl);
+            etChatKey.setText(ch.apiKey);
+            etChatModel.setText(ch.model);
+            keyBoundOrigins[SLOT_CHAT] = ch.apiKey.isEmpty() ? "" : PhonePrefs.normalizeEndpointOrigin(ch.baseUrl);
+        } finally {
+            suppressKeyWatch = false;
+        }
 
         swWatchAuto.setChecked(prefs.isWatchAutoEnabled());
         selectedWatchPowerMode = prefs.getWatchPowerMode();
@@ -1278,6 +1300,14 @@ public class SettingsView extends LinearLayout {
     }
 
     private void saveAll() {
+        boolean clearedAny = false;
+        if (!ensureOriginMatchesOrClearKey(SLOT_ASR, etAsrUrl, etAsrKey, false)) clearedAny = true;
+        if (!ensureOriginMatchesOrClearKey(SLOT_TEXT, etTextUrl, etTextKey, false)) clearedAny = true;
+        if (!ensureOriginMatchesOrClearKey(SLOT_MM, etMmUrl, etMmKey, false)) clearedAny = true;
+        if (!swShareChat.isChecked() && !ensureOriginMatchesOrClearKey(SLOT_CHAT, etChatUrl, etChatKey, false)) {
+            clearedAny = true;
+        }
+
         prefs.setAnalysisMode(analysisMode);
         prefs.setAsrEngine(asrEngine);
         prefs.setAutoLocalAsrEnabled(swAutoLocalAsr.isChecked());
@@ -1295,13 +1325,26 @@ public class SettingsView extends LinearLayout {
             prefs.saveChatConfig(chatProto, etChatUrl.getText().toString(), etChatKey.getText().toString(), etChatModel.getText().toString());
         }
 
+        PhonePrefs.ModelConfig savedAsr = prefs.getAsrConfig();
+        keyBoundOrigins[SLOT_ASR] = savedAsr.apiKey.isEmpty() ? "" : PhonePrefs.normalizeEndpointOrigin(savedAsr.baseUrl);
+        PhonePrefs.ModelConfig savedTxt = prefs.getTextAnalyzerConfig();
+        keyBoundOrigins[SLOT_TEXT] = savedTxt.apiKey.isEmpty() ? "" : PhonePrefs.normalizeEndpointOrigin(savedTxt.baseUrl);
+        PhonePrefs.ModelConfig savedMm = prefs.getMultimodalConfig();
+        keyBoundOrigins[SLOT_MM] = savedMm.apiKey.isEmpty() ? "" : PhonePrefs.normalizeEndpointOrigin(savedMm.baseUrl);
+        PhonePrefs.ModelConfig savedChat = prefs.getStandaloneChatConfig();
+        keyBoundOrigins[SLOT_CHAT] = savedChat.apiKey.isEmpty() ? "" : PhonePrefs.normalizeEndpointOrigin(savedChat.baseUrl);
+
         int chunkMin = parseIntSafe(etChunkMin.getText().toString(), 10);
         int retDays = parseIntSafe(etRetentionDays.getText().toString(), 7);
         int lowBatt = parseIntSafe(etLowBatt.getText().toString(), 10);
         prefs.saveWatchConfig(swWatchAuto.isChecked(), selectedWatchPowerMode, editingSlots, selectedBitrate, chunkMin, retDays, lowBatt);
         PhoneSyncService.triggerPullFromWatch(ctx, "");
 
-        Toast.makeText(ctx, "设置已保存 · 正在即时同步到手表", Toast.LENGTH_SHORT).show();
+        Toast.makeText(ctx,
+                clearedAny
+                        ? "设置已保存（检测到服务地址变更，已自动清空对应旧 API Key）"
+                        : "设置已保存 · 正在即时同步到手表",
+                clearedAny ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
         if (callbacks != null) callbacks.onSaved();
     }
 
@@ -1403,17 +1446,45 @@ public class SettingsView extends LinearLayout {
                 .show();
     }
 
-    private void applyPresetEndpoint(EditText urlEt, EditText keyEt, EditText modelEt, PhonePrefs.VendorPreset p) {
-        String oldUrl = urlEt.getText().toString();
-        String oldKey = keyEt.getText().toString();
-        if (PhonePrefs.shouldClearKeyOnPresetSwitch(oldUrl, oldKey, p.baseUrl)) {
+    private void attachKeyOriginWatcher(int slot, EditText urlEt, EditText keyEt) {
+        keyEt.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (suppressKeyWatch) return;
+                String trimmed = s == null ? "" : s.toString().trim();
+                keyBoundOrigins[slot] = trimmed.isEmpty() ? "" : PhonePrefs.normalizeEndpointOrigin(urlEt.getText().toString());
+            }
+        });
+    }
+
+    private boolean ensureOriginMatchesOrClearKey(int slot, EditText urlEt, EditText keyEt, boolean toastOnClear) {
+        String url = urlEt.getText().toString();
+        String key = keyEt.getText().toString().trim();
+        if (!key.isEmpty() && !PhonePrefs.isKeyBoundToEndpoint(keyBoundOrigins[slot], url, key)) {
+            suppressKeyWatch = true;
             keyEt.setText("");
-            Toast.makeText(ctx, "已切换服务商，请重新填写对应 API Key", Toast.LENGTH_SHORT).show();
+            keyBoundOrigins[slot] = "";
+            suppressKeyWatch = false;
+            if (toastOnClear) {
+                Toast.makeText(ctx, "服务地址已变更，已清空旧 API Key，请填写新密钥", Toast.LENGTH_LONG).show();
+            }
+            return false;
         }
+        return true;
+    }
+
+    private void applyPresetEndpoint(int slot, EditText urlEt, EditText keyEt, EditText modelEt, PhonePrefs.VendorPreset p) {
         urlEt.setText(p.baseUrl);
         if (!p.defaultModel.isEmpty()) {
             modelEt.setText(p.defaultModel);
         }
+        ensureOriginMatchesOrClearKey(slot, urlEt, keyEt, true);
     }
 
     // target: 0 = text analyzer, 1 = multimodal, 2 = chat
@@ -1439,7 +1510,10 @@ public class SettingsView extends LinearLayout {
         return "OpenAI 兼容";
     }
 
-    private void fetchAndPickModel(String proto, EditText urlEt, EditText keyEt, EditText modelEt) {
+    private void fetchAndPickModel(int slot, String proto, EditText urlEt, EditText keyEt, EditText modelEt) {
+        if (!ensureOriginMatchesOrClearKey(slot, urlEt, keyEt, true)) {
+            return;
+        }
         PhonePrefs.ModelConfig cfg = new PhonePrefs.ModelConfig(
                 proto, urlEt.getText().toString(), keyEt.getText().toString(), "probe");
         if (cfg.baseUrl.isEmpty() || cfg.apiKey.isEmpty()) {
@@ -1467,7 +1541,10 @@ public class SettingsView extends LinearLayout {
         }).start();
     }
 
-    private void testModel(String proto, EditText urlEt, EditText keyEt, EditText modelEt) {
+    private void testModel(int slot, String proto, EditText urlEt, EditText keyEt, EditText modelEt) {
+        if (!ensureOriginMatchesOrClearKey(slot, urlEt, keyEt, true)) {
+            return;
+        }
         PhonePrefs.ModelConfig cfg = new PhonePrefs.ModelConfig(
                 proto, urlEt.getText().toString(), keyEt.getText().toString(), modelEt.getText().toString());
         if (!cfg.isReady()) {

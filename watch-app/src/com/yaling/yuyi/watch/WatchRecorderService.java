@@ -361,11 +361,10 @@ public class WatchRecorderService extends Service {
             }
         }
 
-        // Periodic 7-day cleanup every 6 hours
+        // Periodic 7-day cleanup every 6 hours (re-checks live free storage after expired cleanup)
         if (now - lastCleanupMs > 6 * 3600_000L) {
             lastCleanupMs = now;
-            StatFs sf = new StatFs(getFilesDir().getAbsolutePath());
-            db.cleanupExpiredUploaded(prefs.getRetentionDays(), sf.getAvailableBytes());
+            db.cleanupExpiredUploaded(prefs.getRetentionDays(), getFilesDir());
         }
 
         ScheduleEngine.scheduleNextAlarm(this, prefs);

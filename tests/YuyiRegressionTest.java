@@ -1,6 +1,11 @@
+import com.yaling.yuyi.phone.AnalysisPipeline;
+import com.yaling.yuyi.phone.ModelClient;
 import com.yaling.yuyi.phone.PhonePrefs;
+import com.yaling.yuyi.phone.YuyiDb;
 import com.yaling.yuyi.phone.YuyiProtocol;
+import com.yaling.yuyi.watch.ChunkDb;
 
+import com.sun.net.httpserver.HttpServer;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
@@ -12,18 +17,23 @@ import java.io.FileOutputStream;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class YuyiRegressionTest {
 
@@ -295,15 +305,194 @@ public class YuyiRegressionTest {
             assertTrue(PhonePrefs.shouldClearKeyOnPresetSwitch(
                     "http://192.168.1.10:11434/v1", "sk-local", "http://192.168.1.10:8000/v1"),
                     "Different port on same host must clear key");
+            assertTrue(PhonePrefs.shouldClearKeyOnPresetSwitch(
+                    "https://api.example.com/v1", "sk-tls", "http://api.example.com/v1"),
+                    "Scheme downgrade https->http must clear key");
             assertTrue(!PhonePrefs.shouldClearKeyOnPresetSwitch(
-                    "https://api.openai.com/v1", "sk-openai", "https://API.OPENAI.COM/v1/"),
-                    "Same host:port must preserve key");
+                    "https://api.openai.com/v1", "sk-openai", "https://API.OPENAI.COM:443/v1/"),
+                    "Same scheme://host:effectivePort must preserve key");
             assertTrue(!PhonePrefs.shouldClearKeyOnPresetSwitch(
                     "https://api.deepseek.com/v1", "", "https://api.openai.com/v1"),
                     "Empty key needs no clear");
             assertTrue(!PhonePrefs.shouldClearKeyOnPresetSwitch(
                     "", "sk-draft", "https://api.openai.com/v1"),
                     "Blank old URL should not wipe freshly typed key");
+        });
+
+        runTest("T3.5 Origin-bound API key blocks stale key on manual URL/scheme/port edit (0 mock HTTP hits)", () -> {
+            AtomicInteger mockHits = new AtomicInteger(0);
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/", ex -> {
+                mockHits.incrementAndGet();
+                byte[] body = "{\"data\":[]}".getBytes(StandardCharsets.UTF_8);
+                ex.sendResponseHeaders(200, body.length);
+                ex.getResponseBody().write(body);
+                ex.close();
+            });
+            server.start();
+            try {
+                String mockUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+                PhonePrefs prefs = createInMemoryPhonePrefs();
+
+                // Save original vendor A key
+                prefs.saveTextAnalyzerConfig(PhonePrefs.PROTO_OPENAI, "https://api.vendor-a.example/v1", "sk-vendor-a-secret", "m-a");
+                assertTrue("sk-vendor-a-secret".equals(prefs.getTextAnalyzerConfig().apiKey), "Bound key readable for same origin");
+
+                // Standalone chat must NOT expose text analyzer key when sharing is on
+                assertTrue(prefs.getStandaloneChatConfig().apiKey.isEmpty(), "Standalone chat key stays empty");
+
+                // Manual edit to mock endpoint while passing unchanged vendor A key -> key MUST be stripped
+                prefs.saveTextAnalyzerConfig(PhonePrefs.PROTO_OPENAI, mockUrl, "sk-vendor-a-secret", "m-b");
+                PhonePrefs.ModelConfig afterHostEdit = prefs.getTextAnalyzerConfig();
+                assertTrue(afterHostEdit.apiKey.isEmpty(), "Stale key MUST be stripped when URL host/scheme/port changes");
+                assertTrue(!afterHostEdit.isReady(), "Config without new key MUST NOT be ready");
+
+                // Entering a fresh key explicitly for the new endpoint succeeds
+                prefs.saveTextAnalyzerConfig(PhonePrefs.PROTO_OPENAI, mockUrl, "sk-new-vendor-b", "m-b");
+                assertTrue("sk-new-vendor-b".equals(prefs.getTextAnalyzerConfig().apiKey), "Fresh key accepted for new origin");
+
+                // Scheme change https -> http on same host must strip stale key
+                prefs.saveTextAnalyzerConfig(PhonePrefs.PROTO_OPENAI, "https://api.vendor-c.example/v1", "sk-c", "m-c");
+                prefs.saveTextAnalyzerConfig(PhonePrefs.PROTO_OPENAI, "http://api.vendor-c.example/v1", "sk-c", "m-c");
+                assertTrue(prefs.getTextAnalyzerConfig().apiKey.isEmpty(), "Scheme change MUST strip stale key");
+
+                // Port change on same host must strip stale key
+                prefs.saveAsrConfig("http://127.0.0.1:8000/v1", "sk-asr", "w1");
+                prefs.saveAsrConfig("http://127.0.0.1:9000/v1", "sk-asr", "w1");
+                assertTrue(prefs.getAsrConfig().apiKey.isEmpty(), "Port change MUST strip stale key");
+
+                // Guard prevents sending any request with an unbound stale key
+                assertTrue(!PhonePrefs.isKeyBoundToEndpoint("https://api.vendor-a.example:443", mockUrl, "sk-vendor-a-secret"),
+                        "isKeyBoundToEndpoint must reject mismatched origin");
+                if (afterHostEdit.isReady()) {
+                    ModelClient.fetchModels(afterHostEdit);
+                }
+                assertTrue(mockHits.get() == 0, "Mock server MUST receive 0 requests with stale key");
+            } finally {
+                server.stop(0);
+            }
+        });
+
+        runTest("T3.6 Keyset pagination reaches chunks #41-#45 even when #1-#40 permanently fail", () -> {
+            List<YuyiDb.AudioChunk> dbRows = new ArrayList<>();
+            long baseTs = 1700000000000L;
+            for (int i = 1; i <= 45; i++) {
+                YuyiDb.AudioChunk ch = new YuyiDb.AudioChunk();
+                ch.chunkId = String.format("chunk_%03d", i);
+                ch.startMs = baseTs + i * 1000L;
+                ch.analysisStatus = "error";
+                dbRows.add(ch);
+            }
+            // Also verify tie-breaking on identical startMs
+            dbRows.get(39).startMs = baseTs + 40_000L;
+            dbRows.get(40).startMs = baseTs + 40_000L;
+
+            AnalysisPipeline.BatchStats stats = AnalysisPipeline.drainKeysetQueue(
+                    40, 10, new AtomicBoolean(false),
+                    (afterMs, afterId, limit) -> {
+                        List<YuyiDb.AudioChunk> out = new ArrayList<>();
+                        for (YuyiDb.AudioChunk r : dbRows) {
+                            if (!"error".equals(r.analysisStatus) && !"pending".equals(r.analysisStatus)) continue;
+                            if (afterMs != null && afterId != null) {
+                                boolean after = r.startMs > afterMs
+                                        || (r.startMs == afterMs && r.chunkId.compareTo(afterId) > 0);
+                                if (!after) continue;
+                            }
+                            out.add(r);
+                            if (out.size() >= limit) break;
+                        }
+                        return out;
+                    },
+                    (ch, idx, pageSize) -> {
+                        int num = Integer.parseInt(ch.chunkId.substring(6));
+                        if (num <= 40) {
+                            ch.analysisStatus = "error"; // permanently fails
+                            return false;
+                        }
+                        ch.analysisStatus = "done";
+                        return true;
+                    });
+
+            assertTrue(!stats.cancelled, "Should not be cancelled");
+            assertTrue(stats.processed == 45, "All 45 chunks must be attempted, got " + stats.processed);
+            assertTrue(stats.failed == 40, "Expected 40 failed, got " + stats.failed);
+            assertTrue(stats.succeeded == 5, "Expected 5 succeeded (#41-#45), got " + stats.succeeded);
+            for (int i = 40; i < 45; i++) {
+                assertTrue("done".equals(dbRows.get(i).analysisStatus), "Chunk #" + (i + 1) + " must be done");
+            }
+        });
+
+        runTest("T3.7 Interrupted processing status recovery transitions cleanly", () -> {
+            assertTrue("transcribed".equals(YuyiDb.recoveredStatusForInterruptedChunk("processing", true)),
+                    "processing with segments -> transcribed");
+            assertTrue("pending".equals(YuyiDb.recoveredStatusForInterruptedChunk("processing", false)),
+                    "processing without segments -> pending");
+            assertTrue("done".equals(YuyiDb.recoveredStatusForInterruptedChunk("done", true)),
+                    "done must remain unchanged");
+            assertTrue("error".equals(YuyiDb.recoveredStatusForInterruptedChunk("error", false)),
+                    "error must remain unchanged");
+            assertTrue("silent".equals(YuyiDb.recoveredStatusForInterruptedChunk("silent", false)),
+                    "silent must remain unchanged");
+        });
+
+        runTest("T3.8 Watch two-phase cleanup re-checks free space AFTER expired cleanup", () -> {
+            long mb = 1024L * 1024L;
+
+            // Case A: free before = 170 MB (<200 MB), phase 1 frees 60 MB -> live free = 230 MB (>=200 MB)
+            // Must NOT delete within-retention uploaded chunk!
+            long[] freeA = {170L * mb};
+            List<String> deletedA = new ArrayList<>();
+            ChunkDb.StoredChunkRef expA = new ChunkDb.StoredChunkRef("exp_1", "/tmp/exp_1.m4a", 60L * mb);
+            ChunkDb.StoredChunkRef keepA = new ChunkDb.StoredChunkRef("keep_1", "/tmp/keep_1.m4a", 50L * mb);
+            int countA = ChunkDb.executeTwoPhaseCleanup(1000L, () -> freeA[0], new ChunkDb.CleanupOps() {
+                @Override
+                public List<ChunkDb.StoredChunkRef> listExpiredUploaded(long cutoffMs) {
+                    return List.of(expA);
+                }
+
+                @Override
+                public List<ChunkDb.StoredChunkRef> listAllUploadedOldestFirst() {
+                    return List.of(keepA);
+                }
+
+                @Override
+                public boolean deleteChunkFileAndRow(ChunkDb.StoredChunkRef ref) {
+                    deletedA.add(ref.chunkId);
+                    freeA[0] += ref.sizeBytes;
+                    return true;
+                }
+            });
+            assertTrue(countA == 1 && deletedA.size() == 1 && "exp_1".equals(deletedA.get(0)),
+                    "Case A must delete ONLY expired chunk when post-phase-1 free >= 200 MB");
+
+            // Case B: free before = 155 MB, phase 1 frees 30 MB -> live free = 185 MB (<200 MB)
+            // Emergency pruning runs using 185 MB (needs 115 MB, deletes 2x60 MB chunks)
+            long[] freeB = {155L * mb};
+            List<String> deletedB = new ArrayList<>();
+            ChunkDb.StoredChunkRef expB = new ChunkDb.StoredChunkRef("exp_b", "/tmp/exp_b.m4a", 30L * mb);
+            ChunkDb.StoredChunkRef k1 = new ChunkDb.StoredChunkRef("k1", "/tmp/k1.m4a", 60L * mb);
+            ChunkDb.StoredChunkRef k2 = new ChunkDb.StoredChunkRef("k2", "/tmp/k2.m4a", 60L * mb);
+            ChunkDb.StoredChunkRef k3 = new ChunkDb.StoredChunkRef("k3", "/tmp/k3.m4a", 60L * mb);
+            int countB = ChunkDb.executeTwoPhaseCleanup(1000L, () -> freeB[0], new ChunkDb.CleanupOps() {
+                @Override
+                public List<ChunkDb.StoredChunkRef> listExpiredUploaded(long cutoffMs) {
+                    return List.of(expB);
+                }
+
+                @Override
+                public List<ChunkDb.StoredChunkRef> listAllUploadedOldestFirst() {
+                    return List.of(k1, k2, k3);
+                }
+
+                @Override
+                public boolean deleteChunkFileAndRow(ChunkDb.StoredChunkRef ref) {
+                    deletedB.add(ref.chunkId);
+                    freeB[0] += ref.sizeBytes;
+                    return true;
+                }
+            });
+            assertTrue(countB == 3 && deletedB.equals(List.of("exp_b", "k1", "k2")),
+                    "Case B must prune using live 185 MB free space (keep k3), got " + deletedB);
         });
 
         System.out.println("====================================================");

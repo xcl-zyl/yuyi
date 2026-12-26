@@ -113,6 +113,14 @@ public class YuyiDb extends SQLiteOpenHelper {
     private YuyiDb(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
         detectFts();
+        try {
+            int recovered = recoverStaleProcessingChunks();
+            if (recovered > 0) {
+                Log.i(TAG, "Recovered " + recovered + " interrupted processing chunk(s) on DB open");
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "recoverStaleProcessingChunks on open warn: " + e.getMessage());
+        }
     }
 
     private void detectFts() {
@@ -410,6 +418,45 @@ public class YuyiDb extends SQLiteOpenHelper {
             while (c.moveToNext()) list.add(readChunk(c));
         }
         return list;
+    }
+
+    public static String recoveredStatusForInterruptedChunk(String currentStatus, boolean hasSegments) {
+        if (!"processing".equals(currentStatus)) {
+            return currentStatus;
+        }
+        return hasSegments ? "transcribed" : "pending";
+    }
+
+    private synchronized List<AudioChunk> queryChunksByStatusAfter(
+            String statusWhere, Long afterStartMs, String afterChunkId, int limit) {
+        List<AudioChunk> list = new ArrayList<>();
+        String where = statusWhere;
+        String[] args = null;
+        if (afterStartMs != null && afterChunkId != null) {
+            where = "(" + statusWhere + ") AND (start_ms > ? OR (start_ms = ? AND chunk_id > ?))";
+            args = new String[]{String.valueOf(afterStartMs), String.valueOf(afterStartMs), afterChunkId};
+        }
+        try (Cursor c = getReadableDatabase().query("audio_chunks", null,
+                where, args, null, null, "start_ms ASC, chunk_id ASC", String.valueOf(limit))) {
+            while (c.moveToNext()) list.add(readChunk(c));
+        }
+        return list;
+    }
+
+    public synchronized List<AudioChunk> getPendingAnalysisChunksAfter(Long afterStartMs, String afterChunkId, int limit) {
+        return queryChunksByStatusAfter("analysis_status = 'pending'", afterStartMs, afterChunkId, limit);
+    }
+
+    public synchronized List<AudioChunk> getTranscribedChunksAfter(Long afterStartMs, String afterChunkId, int limit) {
+        return queryChunksByStatusAfter("analysis_status = 'transcribed'", afterStartMs, afterChunkId, limit);
+    }
+
+    public synchronized List<AudioChunk> getRetryableChunksAfter(
+            Long afterStartMs, String afterChunkId, int limit, boolean includeTranscribed) {
+        String statusWhere = includeTranscribed
+                ? "analysis_status IN ('pending','error','transcribed')"
+                : "analysis_status IN ('pending','error')";
+        return queryChunksByStatusAfter(statusWhere, afterStartMs, afterChunkId, limit);
     }
 
     /**
